@@ -1,0 +1,16 @@
+[package]
+name = "ink-geometry"
+description = "Geometry kernel: f64 vector math, affine transforms, paths, spatial indexing."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+proptest = "1"

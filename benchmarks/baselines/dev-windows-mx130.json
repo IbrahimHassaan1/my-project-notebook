@@ -1,0 +1,48 @@
+{
+  "environment": {
+    "arch": "x86_64",
+    "label": "desktop-windows-mx130",
+    "os": "windows"
+  },
+  "generated_by": "ink-bench",
+  "results": {
+    "frame_time_ms": {
+      "median": 243.1418,
+      "p95": 294.9138,
+      "samples": 300
+    },
+    "goals": {
+      "frame_time_60fps_met": false,
+      "input_latency_20ms_met": false
+    },
+    "input_latency_ms": {
+      "median": 236.4601,
+      "p95": 283.87940000000003,
+      "samples": 60
+    },
+    "phase_median_ms": {
+      "draw": 231.5093,
+      "pan": 269.9061,
+      "zoom": 193.9196
+    },
+    "tessellation_time_ms": {
+      "median": 240.1857,
+      "p95": 290.8816
+    }
+  },
+  "schema": 1,
+  "scope": "cpu-frame-planning",
+  "workload": {
+    "draw_events": 60,
+    "extent": 300.0,
+    "extreme": false,
+    "objects": 10000,
+    "pan_frames": 120,
+    "seed": 7,
+    "surface": [
+      1280.0,
+      800.0
+    ],
+    "zoom_frames": 120
+  }
+}

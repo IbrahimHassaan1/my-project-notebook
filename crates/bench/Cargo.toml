@@ -1,0 +1,20 @@
+[package]
+name = "ink-bench"
+description = "Scripted performance workload runner and regression gate for Inkfinity."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ink-geometry = { path = "../geometry" }
+ink-core = { path = "../core", features = ["testkit"] }
+ink-state = { path = "../state" }
+ink-rendering = { path = "../rendering" }
+clap = { version = "4", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"

@@ -1,0 +1,27 @@
+[package]
+name = "ink-rendering"
+description = "Renderer interface, path tessellation, draw-call batching, culling and frame instrumentation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ink-geometry = { path = "../geometry" }
+ink-core = { path = "../core" }
+lyon = "1"
+thiserror = "2"
+wgpu = { version = "30", optional = true, default-features = false, features = ["wgsl", "dx12", "metal", "vulkan", "webgpu"] }
+pollster = { version = "1", optional = true }
+bytemuck = { version = "1", features = ["derive"], optional = true }
+
+[features]
+default = []
+wgpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
+
+[dev-dependencies]
+ink-core = { path = "../core", features = ["testkit"] }

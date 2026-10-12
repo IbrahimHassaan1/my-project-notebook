@@ -1,0 +1,95 @@
+#!/bin/sh
+# Inkfinity pre-commit hook (E1-T2.2).
+#
+# Installed with tools/hooks/install.sh or install.ps1, which point git at
+# this directory via `core.hooksPath`. On every commit it runs:
+#
+#   1. secret scan   - staged file contents checked against high-signal
+#                      secret patterns (keys, tokens, private key blocks)
+#   2. cargo fmt     - `cargo fmt --all -- --check`
+#   3. cargo clippy  - workspace, all targets, all features, warnings denied
+#
+# The same checks run in CI (lint job). `git commit --no-verify` bypasses
+# this hook but NOT CI.
+#
+# False positives: add a shell pattern (case statement style) to EXEMPT
+# below, or use `git commit --no-verify` for a one-off.
+
+set -u
+
+EXEMPT='tools/hooks/* Cargo.lock'
+
+# High-signal secret shapes (ERE, matched case-insensitively):
+# AWS keys, GitHub tokens, OpenAI keys, Slack tokens, private key blocks.
+SECRET_PATTERNS='-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{36}|ghs_[A-Za-z0-9]{36}|sk-[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}'
+# Generic `password = "..."`-style assignments (8+ characters).
+GENERIC_PATTERNS="(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)[\"']?[[:space:]]*[:=][[:space:]]*[\"'][^\"']{8,}[\"']"
+
+is_exempt() {
+	for pattern in $EXEMPT; do
+		case "$1" in $pattern) return 0 ;;
+		esac
+	done
+	return 1
+}
+
+scan_secrets() {
+	report=$(mktemp) || {
+		echo "pre-commit: could not create a temp file for the secret scan." >&2
+		exit 1
+	}
+	git diff --cached --name-only --diff-filter=ACM |
+		while IFS= read -r file; do
+			[ -n "$file" ] || continue
+			is_exempt "$file" && continue
+			matches=$(git show ":$file" 2>/dev/null |
+				grep -InEi -e "$SECRET_PATTERNS" -e "$GENERIC_PATTERNS")
+			status=$?
+			if [ "$status" -ge 2 ]; then
+				printf 'SCAN ERROR for %s (grep exit %s)\n' "$file" "$status" >>"$report"
+			elif [ -n "$matches" ]; then
+				{
+					echo "  $file"
+					echo "$matches" | sed 's/^/    /'
+				} >>"$report"
+			fi
+		done
+	if [ -s "$report" ]; then
+		echo "pre-commit: possible secret(s) detected in staged changes:" >&2
+		cat "$report" >&2
+		rm -f "$report"
+		echo "" >&2
+		echo "  If one is a false positive, add its path pattern to EXEMPT in" >&2
+		echo "  tools/hooks/pre-commit; one-off bypass: git commit --no-verify." >&2
+		exit 1
+	fi
+	rm -f "$report"
+	echo "pre-commit: secret scan clean."
+}
+
+run_cargo_checks() {
+	if ! command -v cargo >/dev/null 2>&1 && [ -x "$HOME/.cargo/bin/cargo" ]; then
+		PATH="$HOME/.cargo/bin:$PATH"
+		export PATH
+	fi
+	if ! command -v cargo >/dev/null 2>&1; then
+		echo "pre-commit: cargo not found; skipping fmt/clippy (CI still enforces them)." >&2
+		return 0
+	fi
+
+	echo "pre-commit: cargo fmt --all -- --check"
+	if ! cargo fmt --all -- --check; then
+		echo "pre-commit: formatting violations; run 'cargo fmt --all' and re-commit." >&2
+		exit 1
+	fi
+
+	echo "pre-commit: cargo clippy --workspace --all-targets --all-features -- -D warnings"
+	if ! cargo clippy --workspace --all-targets --all-features -- -D warnings; then
+		echo "pre-commit: clippy violations; fix them before committing (CI denies warnings too)." >&2
+		exit 1
+	fi
+}
+
+scan_secrets
+run_cargo_checks
+echo "pre-commit: all checks passed."

@@ -1,0 +1,12 @@
+# wasm32-unknown-unknown has no OS entropy. `uuid` (via ink-core object ids)
+# cannot use its default source there, so getrandom's custom backend is
+# selected for this target; `crates/wasm` implements the required
+# `__getrandom_v03_custom` symbol on top of the host-provided
+# `ink_host_entropy_fill` import.
+# `--import-undefined`: `ink_host_entropy_fill` (and future host entry points)
+# stay undefined at link time and become Wasm imports the shell resolves.
+[target.wasm32-unknown-unknown]
+rustflags = [
+    '--cfg', 'getrandom_backend="custom"',
+    '-C', 'link-arg=--import-undefined',
+]

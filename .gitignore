@@ -1,0 +1,32 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# OS
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# IDE
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Project scratch (extracted BRD/epics text, Word lock files)
+tmp_brd/
+tmp_epics/
+tmp_brd.txt
+tmp_epics.txt
+~$*
+
+# Source documents (BRD/PRD/Epics) stay local; not distributed with the repo
+*.docx
+
+# Benchmark outputs (baselines in benchmarks/baselines are tracked)
+/benchmarks/results/
+
+# Web shell tooling (added when the web shell lands)
+node_modules/
+
+# Local test artifacts
+*.ink.tmp

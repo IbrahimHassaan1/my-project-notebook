@@ -1,0 +1,122 @@
+# Inkfinity CI (E1-T1.2/E1-T1.3, E2-T7.4)
+#
+# Runs on every pull request and on pushes to `main`:
+#   lint        - rustfmt + clippy (warnings denied) on all targets/features
+#   test        - workspace unit + integration tests on Windows, macOS, Linux
+#   ios-check   - cross-compiles the shared core for the iPadOS target
+#   wasm-check  - builds the WASM entry crate (wasm32-unknown-unknown cdylib)
+#   bench-smoke - runs the E2-T7 benchmark harness and uploads the report
+#
+# Required status checks for the protected `main` branch are listed in
+# CONTRIBUTING.md ("Branch protection & required checks"). Keep the two in
+# sync when jobs are added or renamed.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format check (cargo fmt)
+        run: cargo fmt --all -- --check
+      - name: Clippy (all targets, all features, warnings denied)
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Workspace tests (unit + integration)
+        run: cargo test --workspace --all-features
+
+  ios-check:
+    # The iPadOS shell app lands in a later epic; until then this job proves
+    # the shared core cross-compiles for the iOS target on every change.
+    name: ios-check
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+      - name: Cross-compile shared core for iPadOS (aarch64-apple-ios)
+        run: >-
+          cargo check
+          -p ink-geometry -p ink-core -p ink-storage -p ink-state -p ink-rendering
+          --target aarch64-apple-ios
+
+  wasm-check:
+    name: wasm-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Build WASM entry crate (wasm32-unknown-unknown, cdylib link)
+        run: cargo build -p ink-wasm --target wasm32-unknown-unknown
+
+  bench-smoke:
+    # E2-T7.4: CI smoke run of the harness. Regression gating against the
+    # committed `ci-ubuntu` baseline activates automatically once that
+    # baseline exists (capture it with `ink-bench run --label ci-ubuntu` on a
+    # runner and commit it under benchmarks/baselines/). Device-class
+    # baselines (e.g. dev-windows-mx130) are compared locally or on device
+    # farms — never cross-device in CI.
+    name: bench-smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Harness smoke run (release)
+        run: >-
+          cargo run -p ink-bench --release -- run
+          --objects 2000 --pan-frames 30 --zoom-frames 30 --draw-events 10
+          --warmup 10 --label ci-ubuntu
+          --out benchmarks/results/ci-smoke.json
+      - name: Regression gate against CI baseline (when committed)
+        run: |
+          if [ -f benchmarks/baselines/ci-ubuntu.json ]; then
+            cargo run -p ink-bench --release -- compare \
+              --baseline benchmarks/baselines/ci-ubuntu.json \
+              --results benchmarks/results/ci-smoke.json \
+              --tolerance 0.35
+          else
+            echo "No ci-ubuntu baseline committed yet; smoke run only."
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-report-ubuntu
+          path: benchmarks/results/ci-smoke.json
+          if-no-files-found: error

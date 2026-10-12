@@ -1,0 +1,25 @@
+[package]
+name = "ink-core"
+description = "Document model: notebooks, pages, vector objects, styles."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ink-geometry = { path = "../geometry" }
+# `rng-getrandom` is a no-op on native targets (`v4` already pulls getrandom);
+# on wasm32-unknown-unknown it selects the UUID → getrandom path wired to the
+# host entropy import implemented in `crates/wasm` (see `.cargo/config.toml`).
+uuid = { version = "1", features = ["v4", "rng-getrandom"] }
+thiserror = "2"
+
+[dev-dependencies]
+proptest = "1"
+
+[features]
+testkit = []

@@ -1,0 +1,5 @@
+# Normalize line endings; shell hooks must stay LF so Git-for-Windows' bundled
+# `sh` can execute them in every clone.
+* text=auto
+*.sh text eol=lf
+tools/hooks/pre-commit text eol=lf

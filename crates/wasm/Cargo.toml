@@ -1,0 +1,25 @@
+[package]
+name = "ink-wasm"
+description = "WebAssembly entry points for the Inkfinity core (no wasm-bindgen; C-ABI surface)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ink-geometry = { path = "../geometry" }
+ink-core = { path = "../core" }
+ink-storage = { path = "../storage" }
+ink-rendering = { path = "../rendering" }
+
+# Entropy for UUID generation on wasm32-unknown-unknown: getrandom's custom
+# backend (see `.cargo/config.toml` and `src/lib.rs`).
+[target.'cfg(all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none")))'.dependencies]
+getrandom = "0.4"

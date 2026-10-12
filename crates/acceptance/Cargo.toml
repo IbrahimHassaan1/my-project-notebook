@@ -1,0 +1,21 @@
+[package]
+name = "ink-acceptance"
+description = "Cross-component acceptance tests tying storage, state and rendering together."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ink-geometry = { path = "../geometry" }
+ink-core = { path = "../core" }
+ink-storage = { path = "../storage" }
+ink-state = { path = "../state" }
+ink-rendering = { path = "../rendering" }
+
+[dev-dependencies]
+tempfile = "3"
