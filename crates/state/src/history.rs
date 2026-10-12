@@ -11,12 +11,15 @@
 //!   already-applied prefix is rolled back and the stacks are untouched.
 //! - History is bounded by transaction count *and* approximate retained
 //!   bytes; the oldest transactions are evicted first (E2-T5.2).
-//! - [`History::record_continuous_transform`] coalesces consecutive drag
-//!   updates of the same object into a single undoable action.
+//! - [`History::record_continuous_transform`] and
+//!   [`History::record_continuous_viewport`] coalesce consecutive frames of
+//!   a drag or camera gesture into a single undoable action;
+//!   [`History::seal_continuous`] ends a run so the next gesture records a
+//!   fresh step.
 
 use std::collections::VecDeque;
 
-use ink_core::{ObjectId, Page};
+use ink_core::{ObjectId, Page, Viewport};
 use ink_geometry::Affine;
 
 use crate::change::Change;
@@ -132,6 +135,7 @@ pub struct History {
     undo: VecDeque<Transaction>,
     redo: Vec<Transaction>,
     undo_bytes: usize,
+    sealed: bool,
 }
 
 impl History {
@@ -143,6 +147,7 @@ impl History {
             undo: VecDeque::new(),
             redo: Vec::new(),
             undo_bytes: 0,
+            sealed: false,
         }
     }
 
@@ -214,6 +219,9 @@ impl History {
         }
         let inverse = transaction.apply(page)?;
         self.redo.clear();
+        // A discrete action is a hard boundary: continuous updates never
+        // merge into it.
+        self.sealed = true;
         self.push_undo(inverse);
         Ok(())
     }
@@ -231,6 +239,7 @@ impl History {
         let label = transaction.label().to_string();
         let inverse = transaction.apply(page)?;
         self.redo.push(inverse);
+        self.sealed = true;
         Ok(Some(label))
     }
 
@@ -244,6 +253,7 @@ impl History {
         };
         let label = transaction.label().to_string();
         let inverse = transaction.apply(page)?;
+        self.sealed = true;
         self.push_undo(inverse);
         Ok(Some(label))
     }
@@ -265,7 +275,7 @@ impl History {
         to: Affine,
     ) -> Result<bool, StateError> {
         let inverse = Change::SetTransform { id, to }.apply(page)?;
-        if self.redo.is_empty() {
+        if !self.sealed && self.redo.is_empty() {
             if let Some(top) = self.undo.back() {
                 if let [Change::SetTransform { id: top_id, .. }] = top.changes() {
                     if *top_id == id {
@@ -275,8 +285,46 @@ impl History {
             }
         }
         self.redo.clear();
+        self.sealed = false;
         self.push_undo(Transaction::of("Transform object", vec![inverse]));
         Ok(false)
+    }
+
+    /// Records a continuous camera update (one frame of a pan/zoom
+    /// gesture), merging it into the previous entry when both are single
+    /// [`Change::SetViewport`] edits and no redo branch is open or seal
+    /// pending. Returns `true` when the update was merged.
+    ///
+    /// Callers should [`History::seal_continuous`] when the gesture ends so
+    /// the next gesture becomes a separate undo step. The final renormalized
+    /// viewport is recorded through this method as well, before sealing.
+    ///
+    /// # Errors
+    /// Propagates [`StateError`]; the page and both stacks are left
+    /// unchanged.
+    pub fn record_continuous_viewport(
+        &mut self,
+        page: &mut Page,
+        to: Viewport,
+    ) -> Result<bool, StateError> {
+        let inverse = Change::SetViewport { to }.apply(page)?;
+        if !self.sealed && self.redo.is_empty() {
+            if let Some(top) = self.undo.back() {
+                if let [Change::SetViewport { .. }] = top.changes() {
+                    return Ok(true);
+                }
+            }
+        }
+        self.redo.clear();
+        self.sealed = false;
+        self.push_undo(Transaction::of("Move camera", vec![inverse]));
+        Ok(false)
+    }
+
+    /// Ends the current continuous run (gesture end, tool switch). The next
+    /// continuous update starts a fresh undo step instead of merging.
+    pub fn seal_continuous(&mut self) {
+        self.sealed = true;
     }
 
     fn push_undo(&mut self, transaction: Transaction) {

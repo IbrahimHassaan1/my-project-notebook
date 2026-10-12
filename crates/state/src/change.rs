@@ -21,7 +21,7 @@
 //! re-established deterministically by a stable sort.
 
 use ink_core::{ObjectId, ObjectKind, Page, Paint, Style, VectorObject, Viewport};
-use ink_geometry::Affine;
+use ink_geometry::{Affine, Path};
 
 use crate::error::StateError;
 
@@ -61,6 +61,14 @@ pub enum Change {
         id: ObjectId,
         /// New style.
         to: Style,
+    },
+    /// Replaces an object's path geometry (stroke edits, node editing,
+    /// optimization passes).
+    SetPath {
+        /// Target object.
+        id: ObjectId,
+        /// New geometry.
+        to: Path,
     },
     /// Replaces an object's z-index (the paint-order key).
     SetZIndex {
@@ -138,6 +146,14 @@ impl Change {
                 let from = std::mem::replace(&mut object.style, to);
                 Ok(Change::SetStyle { id, to: from })
             }
+            Change::SetPath { id, to } => {
+                let object = page
+                    .scene
+                    .get_mut(id)
+                    .ok_or(StateError::ObjectNotFound(id))?;
+                let from = std::mem::replace(&mut object.path, to);
+                Ok(Change::SetPath { id, to: from })
+            }
             Change::SetZIndex { id, to } => {
                 let from = {
                     let object = page
@@ -171,6 +187,7 @@ impl Change {
             Change::RestoreObject { .. } => "Restore object",
             Change::SetTransform { .. } => "Transform object",
             Change::SetStyle { .. } => "Restyle object",
+            Change::SetPath { .. } => "Edit path",
             Change::SetZIndex { .. } => "Reorder object",
             Change::SetViewport { .. } => "Move camera",
             Change::SetPageTitle { .. } => "Rename page",
@@ -188,6 +205,7 @@ impl Change {
             | Change::RemoveObject { object, .. }
             | Change::RestoreObject { object, .. } => base + object_bytes(object),
             Change::SetStyle { to, .. } => base + style_bytes(to),
+            Change::SetPath { to, .. } => base + path_bytes(to),
             Change::SetPageTitle { to } => base + to.len(),
             _ => base,
         }
@@ -204,8 +222,12 @@ fn position_of(page: &Page, id: ObjectId) -> usize {
         .expect("object was just inserted")
 }
 
+fn path_bytes(path: &Path) -> usize {
+    path.verb_count() + path.point_count() * 16
+}
+
 fn object_bytes(object: &VectorObject) -> usize {
-    let mut bytes = 64 + object.path.verb_count() + object.path.point_count() * 16;
+    let mut bytes = 64 + path_bytes(&object.path);
     bytes += style_bytes(&object.style);
     if let Some(name) = &object.name {
         bytes += name.len();
@@ -267,6 +289,19 @@ mod tests {
                 to: Affine::translation(5.0, -5.0),
             },
             Change::SetZIndex { id, to: 100 },
+            Change::SetPath {
+                id,
+                to: {
+                    let mut path = Path::new();
+                    path.move_to(Vec2::new(1.0, 2.0));
+                    path.cubic_to(
+                        Vec2::new(3.0, 4.0),
+                        Vec2::new(5.0, 6.0),
+                        Vec2::new(7.0, 8.0),
+                    );
+                    path
+                },
+            },
             Change::SetViewport {
                 to: Viewport::new(Vec2::new(9.0, 9.0), 4.0),
             },
@@ -381,5 +416,20 @@ mod tests {
             to: "a".repeat(1000),
         };
         assert!(large.byte_size() > small.byte_size());
+
+        let mut long_path = Path::new();
+        long_path.move_to(Vec2::new(0.0, 0.0));
+        for i in 1..100 {
+            long_path.line_to(Vec2::new(i as f64, 0.0));
+        }
+        let small_path = Change::SetPath {
+            id: ObjectId::from_bytes([9; 16]),
+            to: Path::new(),
+        };
+        let large_path = Change::SetPath {
+            id: ObjectId::from_bytes([9; 16]),
+            to: long_path,
+        };
+        assert!(large_path.byte_size() > small_path.byte_size());
     }
 }

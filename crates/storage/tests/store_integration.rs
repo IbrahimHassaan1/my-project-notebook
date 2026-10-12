@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ink_core::{NotebookId, PageId, VectorObject};
+use ink_core::{NotebookId, PageId, VectorObject, Viewport};
 use ink_geometry::{Path as GPath, Vec2};
 use ink_storage::store::{INDEX_FILE, PAGES_DIR, TMP_SUFFIX, TOMBSTONE_SUFFIX};
 use ink_storage::{Fault, NotebookStore, StoreError};
@@ -73,6 +73,34 @@ fn notebook_and_page_survive_reopen() {
 
     let listed = reopened.list_notebooks().unwrap();
     assert_eq!(listed, vec![notebook]);
+}
+
+#[test]
+fn viewport_survives_reopen_at_extreme_coordinates() {
+    let (_tmp, store) = open_store();
+    let mut notebook = store.create_notebook("Far away").unwrap();
+    let mut page = store
+        .create_page(&mut notebook, "Distant")
+        .expect("create page");
+
+    // A camera parked a billion units from the origin at a sub-milli zoom
+    // (E3-T2 range) must round-trip bit-for-bit through the store.
+    page.viewport = Viewport::new(Vec2::new(1.0e9, -2.5e9), 0.0001);
+    page.scene.insert(sample_object("anchor"));
+    store.save_page(&page).expect("save page");
+
+    let reopened = NotebookStore::open(store.root()).expect("reopen");
+    let loaded = reopened.load_page(notebook.id, page.id).unwrap();
+    assert_eq!(loaded.viewport, page.viewport);
+    assert_eq!(loaded, page);
+
+    // The canvas point under the screen origin stays stable across the
+    // round trip: persistence must not nudge the camera.
+    let (w, h) = (1024.0, 768.0);
+    assert_eq!(
+        loaded.viewport.screen_to_canvas(Vec2::ZERO, w, h),
+        page.viewport.screen_to_canvas(Vec2::ZERO, w, h)
+    );
 }
 
 #[test]

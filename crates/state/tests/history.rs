@@ -1,5 +1,6 @@
-//! Undo/redo integration tests (E2-T5.4): application ordering, branching
-//! after undo, history limits and large histories.
+//! Undo/redo integration tests (E2-T5.4, E3-T5): application ordering,
+//! branching after undo, history limits and large histories, plus
+//! gesture-coalesced camera and stroke edits.
 
 use ink_core::{NotebookId, ObjectId, Page, Style, VectorObject, Viewport};
 use ink_geometry::{Affine, Path, Vec2, XorShift64};
@@ -382,4 +383,147 @@ fn run_seeded_session(seed: u64, steps: u32) {
         );
     }
     assert!(!history.can_redo());
+}
+
+#[test]
+fn a_camera_gesture_records_one_undo_step() {
+    let (mut page, _) = page_with_objects(0);
+    let original = page.viewport;
+    let mut history = History::new(HistoryLimits::default());
+
+    let merged = history
+        .record_continuous_viewport(&mut page, Viewport::new(Vec2::new(1.0, 0.0), 1.0))
+        .unwrap();
+    assert!(!merged, "first frame starts a new entry");
+    for i in 2..=120 {
+        let merged = history
+            .record_continuous_viewport(
+                &mut page,
+                Viewport::new(Vec2::new(i as f64, i as f64 * 0.5), 1.0),
+            )
+            .unwrap();
+        assert!(merged, "subsequent frames merge");
+    }
+    assert_eq!(history.undo_len(), 1, "a 120-frame pan is one undo step");
+    assert_eq!(history.undo_label(), Some("Move camera"));
+    assert_eq!(page.viewport, Viewport::new(Vec2::new(120.0, 60.0), 1.0));
+
+    history.undo(&mut page).unwrap();
+    assert_eq!(
+        page.viewport, original,
+        "undo restores the pre-gesture camera"
+    );
+    history.redo(&mut page).unwrap();
+    assert_eq!(page.viewport, Viewport::new(Vec2::new(120.0, 60.0), 1.0));
+}
+
+#[test]
+fn sealing_between_gestures_keeps_them_separate() {
+    let (mut page, _) = page_with_objects(0);
+    let start = page.viewport;
+    let mut history = History::new(HistoryLimits::default());
+
+    for frame in 0..10 {
+        history
+            .record_continuous_viewport(&mut page, Viewport::new(Vec2::new(frame as f64, 0.0), 1.0))
+            .unwrap();
+    }
+    let first_end = page.viewport;
+    history.seal_continuous();
+    for frame in 10..20 {
+        history
+            .record_continuous_viewport(&mut page, Viewport::new(Vec2::new(frame as f64, 0.0), 1.0))
+            .unwrap();
+    }
+    assert_eq!(history.undo_len(), 2, "each gesture is one step");
+
+    history.undo(&mut page).unwrap();
+    assert_eq!(
+        page.viewport, first_end,
+        "undo stops at the first gesture's end"
+    );
+    history.undo(&mut page).unwrap();
+    assert_eq!(page.viewport, start);
+}
+
+#[test]
+fn discrete_camera_moves_do_not_absorb_gestures() {
+    let (mut page, _) = page_with_objects(0);
+    let mut history = History::new(HistoryLimits::default());
+
+    history
+        .record(
+            &mut page,
+            Transaction::of(
+                "Camera",
+                vec![Change::SetViewport {
+                    to: Viewport::new(Vec2::new(100.0, 0.0), 2.0),
+                }],
+            ),
+        )
+        .unwrap();
+    let merged = history
+        .record_continuous_viewport(&mut page, Viewport::new(Vec2::new(110.0, 0.0), 2.0))
+        .unwrap();
+    assert!(!merged, "a pan after a discrete move is its own step");
+    assert_eq!(history.undo_len(), 2);
+}
+
+#[test]
+fn a_committed_stroke_and_its_path_edit_undo_independently() {
+    let (mut page, _) = page_with_objects(0);
+    let mut history = History::new(HistoryLimits::default());
+
+    let mut path = Path::new();
+    path.move_to(Vec2::new(0.0, 0.0));
+    path.cubic_to(
+        Vec2::new(1.0, 1.0),
+        Vec2::new(2.0, -1.0),
+        Vec2::new(3.0, 0.0),
+    );
+    let mut stroke = VectorObject::new_path(path.clone());
+    stroke.id = ObjectId::from_bytes([0x51; 16]);
+    stroke.z_index = 3;
+    history
+        .record(
+            &mut page,
+            Transaction::of("Draw stroke", vec![Change::InsertObject { object: stroke }]),
+        )
+        .unwrap();
+    assert_eq!(page.scene.len(), 1);
+
+    // A node edit replaces the geometry as its own undoable step.
+    let mut edited = path.clone();
+    edited.line_to(Vec2::new(4.0, 0.0));
+    history
+        .record(
+            &mut page,
+            Transaction::of(
+                "Edit path",
+                vec![Change::SetPath {
+                    id: ObjectId::from_bytes([0x51; 16]),
+                    to: edited.clone(),
+                }],
+            ),
+        )
+        .unwrap();
+    let id = ObjectId::from_bytes([0x51; 16]);
+    assert_eq!(page.scene.get(id).unwrap().path, edited);
+
+    assert_eq!(
+        history.undo(&mut page).unwrap().as_deref(),
+        Some("Edit path")
+    );
+    assert_eq!(page.scene.get(id).unwrap().path, path);
+    assert_eq!(
+        history.undo(&mut page).unwrap().as_deref(),
+        Some("Draw stroke")
+    );
+    assert!(page.scene.is_empty());
+    history.redo(&mut page).unwrap();
+    assert_eq!(
+        history.redo(&mut page).unwrap().as_deref(),
+        Some("Edit path")
+    );
+    assert_eq!(page.scene.get(id).unwrap().path, edited);
 }
