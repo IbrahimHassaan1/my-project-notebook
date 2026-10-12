@@ -20,7 +20,7 @@
 //! exactly; relative order among objects sharing the same `z_index` is
 //! re-established deterministically by a stable sort.
 
-use ink_core::{ObjectId, ObjectKind, Page, Paint, Style, VectorObject, Viewport};
+use ink_core::{ObjectId, ObjectKind, Page, Paint, Style, TextSpec, VectorObject, Viewport};
 use ink_geometry::{Affine, Path};
 
 use crate::error::StateError;
@@ -69,6 +69,15 @@ pub enum Change {
         id: ObjectId,
         /// New geometry.
         to: Path,
+    },
+    /// Replaces a text object's editable content (E4-T7 editing). Callers
+    /// pair it with [`Change::SetPath`] when the outline geometry is
+    /// refreshed, so undo restores both the payload and the outlines.
+    SetText {
+        /// Target object.
+        id: ObjectId,
+        /// New text spec.
+        to: TextSpec,
     },
     /// Replaces an object's z-index (the paint-order key).
     SetZIndex {
@@ -154,6 +163,17 @@ impl Change {
                 let from = std::mem::replace(&mut object.path, to);
                 Ok(Change::SetPath { id, to: from })
             }
+            Change::SetText { id, to } => {
+                let object = page
+                    .scene
+                    .get_mut(id)
+                    .ok_or(StateError::ObjectNotFound(id))?;
+                let ObjectKind::Text { text } = &mut object.kind else {
+                    return Err(StateError::NotTextObject(id));
+                };
+                let from = std::mem::replace(&mut **text, to);
+                Ok(Change::SetText { id, to: from })
+            }
             Change::SetZIndex { id, to } => {
                 let from = {
                     let object = page
@@ -188,6 +208,7 @@ impl Change {
             Change::SetTransform { .. } => "Transform object",
             Change::SetStyle { .. } => "Restyle object",
             Change::SetPath { .. } => "Edit path",
+            Change::SetText { .. } => "Set text",
             Change::SetZIndex { .. } => "Reorder object",
             Change::SetViewport { .. } => "Move camera",
             Change::SetPageTitle { .. } => "Rename page",
@@ -206,6 +227,7 @@ impl Change {
             | Change::RestoreObject { object, .. } => base + object_bytes(object),
             Change::SetStyle { to, .. } => base + style_bytes(to),
             Change::SetPath { to, .. } => base + path_bytes(to),
+            Change::SetText { to, .. } => base + text_bytes(to),
             Change::SetPageTitle { to } => base + to.len(),
             _ => base,
         }
@@ -236,9 +258,13 @@ fn object_bytes(object: &VectorObject) -> usize {
         bytes += children.len() * 16;
     }
     if let ObjectKind::Text { text } = &object.kind {
-        bytes += text.text.len() + text.font_family.len() + 64;
+        bytes += text_bytes(text);
     }
     bytes
+}
+
+fn text_bytes(text: &TextSpec) -> usize {
+    text.text.len() + text.font_family.len() + 64
 }
 
 fn style_bytes(style: &Style) -> usize {
@@ -263,7 +289,7 @@ fn paint_bytes(paint: &Paint) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ink_core::{NotebookId, Page};
+    use ink_core::{NotebookId, Page, TextAlign};
     use ink_geometry::{Path, Vec2};
 
     fn sample_page() -> Page {
@@ -275,6 +301,11 @@ mod tests {
         object.id = ObjectId::from_bytes([9; 16]);
         object.z_index = 4;
         page.scene.insert(object);
+
+        let mut text = VectorObject::new_text(TextSpec::new("hello", 12.0));
+        text.id = ObjectId::from_bytes([11; 16]);
+        text.z_index = 6;
+        page.scene.insert(text);
         page
     }
 
@@ -301,6 +332,10 @@ mod tests {
                     );
                     path
                 },
+            },
+            Change::SetText {
+                id: ObjectId::from_bytes([11; 16]),
+                to: TextSpec::new("hello world", 18.0).with_align(TextAlign::Center),
             },
             Change::SetViewport {
                 to: Viewport::new(Vec2::new(9.0, 9.0), 4.0),
@@ -407,6 +442,25 @@ mod tests {
         .unwrap_err();
         assert_eq!(err, StateError::ObjectNotFound(missing));
         assert_eq!(page, original);
+
+        let err = Change::SetText {
+            id: missing,
+            to: TextSpec::new("x", 12.0),
+        }
+        .apply(&mut page)
+        .unwrap_err();
+        assert_eq!(err, StateError::ObjectNotFound(missing));
+        assert_eq!(page, original);
+
+        let path_id = ObjectId::from_bytes([9; 16]);
+        let err = Change::SetText {
+            id: path_id,
+            to: TextSpec::new("x", 12.0),
+        }
+        .apply(&mut page)
+        .unwrap_err();
+        assert_eq!(err, StateError::NotTextObject(path_id));
+        assert_eq!(page, original);
     }
 
     #[test]
@@ -431,5 +485,15 @@ mod tests {
             to: long_path,
         };
         assert!(large_path.byte_size() > small_path.byte_size());
+
+        let small_text = Change::SetText {
+            id: ObjectId::from_bytes([11; 16]),
+            to: TextSpec::new("a", 12.0),
+        };
+        let large_text = Change::SetText {
+            id: ObjectId::from_bytes([11; 16]),
+            to: TextSpec::new("a".repeat(1000), 12.0),
+        };
+        assert!(large_text.byte_size() > small_text.byte_size());
     }
 }
