@@ -117,6 +117,35 @@ impl MeshGradient {
         let expected = u64::from(self.cols + 1) * u64::from(self.rows + 1);
         u64::try_from(self.vertices.len()).is_ok_and(|n| n == expected)
     }
+
+    /// Row-major index of the vertex at grid position `(col, row)`, or
+    /// `None` when the position falls outside the grid. Works without
+    /// [`Self::is_valid`]; the caller indexes [`Self::vertices`] itself.
+    #[must_use]
+    pub fn vertex_index(&self, col: u32, row: u32) -> Option<usize> {
+        let stride = u64::from(self.cols) + 1;
+        if u64::from(col) >= stride || u64::from(row) > u64::from(self.rows) {
+            return None;
+        }
+        usize::try_from(u64::from(row) * stride + u64::from(col)).ok()
+    }
+
+    /// The vertex at grid position `(col, row)`, or `None` when the
+    /// position is outside the grid or the vertex list is too short.
+    #[must_use]
+    pub fn vertex(&self, col: u32, row: u32) -> Option<&MeshVertex> {
+        self.vertex_index(col, row)
+            .and_then(|index| self.vertices.get(index))
+    }
+
+    /// Mutable access to the vertex at grid position `(col, row)`; see
+    /// [`Self::vertex`].
+    pub fn vertex_mut(&mut self, col: u32, row: u32) -> Option<&mut MeshVertex> {
+        match self.vertex_index(col, row) {
+            Some(index) => self.vertices.get_mut(index),
+            None => None,
+        }
+    }
 }
 
 /// A paint source.
@@ -313,9 +342,30 @@ mod tests {
         assert!(mesh.is_valid());
         let broken = MeshGradient {
             vertices: mesh.vertices[..3].to_vec(),
-            ..mesh
+            ..mesh.clone()
         };
         assert!(!broken.is_valid());
+
+        // Grid addressing: row-major, in-range only.
+        assert_eq!(mesh.vertex_index(0, 0), Some(0));
+        assert_eq!(mesh.vertex_index(1, 0), Some(1));
+        assert_eq!(mesh.vertex_index(0, 1), Some(2));
+        assert_eq!(mesh.vertex_index(1, 1), Some(3));
+        assert_eq!(mesh.vertex_index(2, 0), None, "col out of range");
+        assert_eq!(mesh.vertex_index(0, 2), None, "row out of range");
+        assert_eq!(mesh.vertex(1, 1).map(|v| v.pos), Some(Vec2::new(1.0, 1.0)));
+        assert!(mesh.vertex(2, 2).is_none());
+        // The accessors never panic on a truncated vertex list: the index
+        // is in range for the grid but beyond the stored vertices.
+        assert!(broken.vertex(1, 1).is_none());
+        let mut editable = mesh.clone();
+        if let Some(v) = editable.vertex_mut(0, 1) {
+            v.color = Rgba8::new(9, 8, 7, 6);
+        }
+        assert_eq!(
+            editable.vertex(0, 1).map(|v| v.color),
+            Some(Rgba8::new(9, 8, 7, 6))
+        );
     }
 
     #[test]

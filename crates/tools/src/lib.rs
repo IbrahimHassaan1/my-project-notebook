@@ -13,10 +13,12 @@
 //! - [`snap`]: snapping, constraint modifiers and numeric input
 //! - [`node_edit`]: direct node/handle editing of an existing path
 //! - [`boolean`]: union/subtract/intersect/exclude between objects (E4-T4)
+//! - [`mesh`]: gradient-mesh creation and control-point editing (E4-T6)
 //! - [`optimize`]: large-artwork layer optimization (E3-T7.3)
 
 pub mod boolean;
 pub mod input;
+pub mod mesh;
 pub mod node_edit;
 pub mod optimize;
 pub mod pen;
@@ -25,6 +27,10 @@ pub mod snap;
 
 pub use boolean::{boolean_objects, boolean_objects_as_new};
 pub use input::{Stroke, StrokeBuilder, StrokeConfig, StrokeSample, width_for_pressure};
+pub use mesh::{
+    MAX_GRID_AXIS, mesh_from_rect, mesh_from_rect_colored, move_vertex, set_vertex_color,
+    translate_vertex,
+};
 pub use node_edit::NodeEditSession;
 pub use optimize::{OptimizeReport, merge_same_style, simplify_scene};
 pub use pen::PenTool;

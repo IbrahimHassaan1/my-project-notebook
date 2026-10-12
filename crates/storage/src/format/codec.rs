@@ -967,6 +967,96 @@ mod tests {
     }
 
     #[test]
+    fn larger_mesh_grid_round_trips_with_distinct_vertex_data() {
+        // 3x2 grid (4x3 = 12 vertices), every vertex distinct in position
+        // and color, so the round trip cannot pass by coincidence.
+        let vertices = (0..12u8)
+            .map(|i| MeshVertex {
+                pos: Vec2::new(f64::from(i) * 1.25, f64::from(i % 4) * -3.5),
+                color: Rgba8::new(i * 20, 255 - i * 20, i * 7, 255 - i * 3),
+            })
+            .collect();
+        let mesh = MeshGradient {
+            cols: 3,
+            rows: 2,
+            vertices,
+        };
+        let notebook = Notebook::new("NB");
+        let mut page = Page::new(notebook.id, "Mesh");
+        let mut obj = VectorObject::new_path(sample_path());
+        obj.style = Style {
+            fills: vec![Fill {
+                paint: Paint::Mesh(mesh),
+                opacity: 0.5,
+                fill_rule: FillRule::NonZero,
+            }],
+            ..Style::empty()
+        };
+        page.scene.insert(obj);
+        let payload = encode_page_payload(&page).unwrap();
+        let decoded = decode_page_payload(&payload).unwrap();
+        assert_eq!(decoded, page);
+    }
+
+    #[test]
+    fn mesh_serialization_rejects_invalid_grids_on_both_sides() {
+        // Encode side: a grid whose vertex count does not match never
+        // reaches the writer.
+        let notebook = Notebook::new("NB");
+        let mut page = Page::new(notebook.id, "Broken");
+        let mut obj = VectorObject::new_path(sample_path());
+        obj.style = Style {
+            fills: vec![Fill {
+                paint: Paint::Mesh(MeshGradient {
+                    cols: 1,
+                    rows: 1,
+                    vertices: vec![MeshVertex {
+                        pos: Vec2::ZERO,
+                        color: Rgba8::BLACK,
+                    }],
+                }),
+                opacity: 1.0,
+                fill_rule: FillRule::NonZero,
+            }],
+            ..Style::empty()
+        };
+        page.scene.insert(obj);
+        assert!(matches!(
+            encode_page_payload(&page),
+            Err(FormatError::Validation(_))
+        ));
+
+        // Decode side: hand-written payloads exercise the hostile-input
+        // limits directly (a valid payload can never contain these).
+        let mut enc = Encoder::new();
+        enc.u32(1);
+        enc.u32(1);
+        enc.varint(3);
+        for _ in 0..3 {
+            enc.f64(0.0);
+            enc.f64(0.0);
+            enc.bytes(&[0, 0, 0, 255]);
+        }
+        let bytes = enc.into_bytes();
+        let mut dec = Decoder::new(&bytes);
+        assert!(matches!(
+            dec_mesh(&mut dec),
+            Err(FormatError::LengthMismatch(_))
+        ));
+
+        let mut enc = Encoder::new();
+        enc.u32(0);
+        enc.u32(1);
+        enc.varint(2);
+        let bytes = enc.into_bytes();
+        let mut dec = Decoder::new(&bytes);
+        assert!(matches!(
+            dec_mesh(&mut dec),
+            Err(FormatError::Validation(_))
+        ));
+    }
+
+    #[test]
     fn encode_rejects_invalid_models() {
         let notebook = Notebook::new("NB");
         let mut page = Page::new(notebook.id, "P");
