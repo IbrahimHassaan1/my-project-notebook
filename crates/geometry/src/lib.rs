@@ -14,6 +14,7 @@
 //!   origin loses precision or depth far from the origin).
 
 mod affine;
+mod boolean;
 mod color;
 mod dash;
 mod error;
@@ -27,6 +28,7 @@ mod spatial;
 mod vec2;
 
 pub use affine::Affine;
+pub use boolean::{PathOp, boolean_loops, boolean_paths};
 pub use color::Rgba8;
 pub use dash::dash_path;
 pub use error::GeometryError;
