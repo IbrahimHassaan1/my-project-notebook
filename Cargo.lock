@@ -489,6 +489,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ink-tools"
+version = "0.1.0"
+dependencies = [
+ "ink-core",
+ "ink-geometry",
+ "proptest",
+]
+
+[[package]]
 name = "ink-wasm"
 version = "0.1.0"
 dependencies = [

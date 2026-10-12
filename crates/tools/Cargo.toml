@@ -1,0 +1,18 @@
+[package]
+name = "ink-tools"
+description = "Interactive tool layer: stroke input, pen/shape tools, snapping, node editing, optimization."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ink-core = { path = "../core" }
+ink-geometry = { path = "../geometry" }
+
+[dev-dependencies]
+proptest = "1"

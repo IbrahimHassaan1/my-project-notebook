@@ -6,6 +6,7 @@ members = [
     "crates/storage",
     "crates/state",
     "crates/rendering",
+    "crates/tools",
     "crates/bench",
     "crates/wasm",
     "crates/acceptance",
