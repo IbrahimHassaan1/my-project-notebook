@@ -11,24 +11,29 @@
 //!
 //! 1. **cull** — linear scan against the visible world rect (E2-T4.4);
 //! 2. **tessellate** — each fill and stroke layer of each visible object,
-//!    transformed to surface pixels, with a screen-space tolerance;
+//!    transformed to surface pixels, with a screen-space tolerance; paint
+//!    sources are sampled per vertex (gradients, E4-T5.2/.4) and dash
+//!    patterns split stroke geometry before tessellation (E4-T5.1);
 //! 3. **batch** — merge consecutive meshes sharing blend mode + color.
 //!
-//! Scaffold limitations (tracked in the rendering refinements epic):
-//! dash patterns and gradient paints render as their representative solid
-//! color, and non-`Normal` blend modes batch but composite as Normal in
-//! the v1 wgpu pipeline.
+//! Scaffold limitations (tracked in the rendering refinements epic): mesh
+//! gradient paints render as their representative solid color until the
+//! mesh stage lands (E4-T6), and non-`Normal` blend modes batch but
+//! composite as Normal in the v1 wgpu pipeline.
 
 use std::time::Instant;
 
-use ink_core::{BlendMode, Page, Paint, VectorObject};
+use ink_core::{BlendMode, Page, VectorObject};
 use ink_geometry::Rgba8;
 
 use crate::batch::{BatchKey, Batcher, DrawBatch};
 use crate::cull;
-use crate::mesh::{Mesh, vertex_color};
+use crate::mesh::Mesh;
 use crate::metrics::{FrameObserver, FrameStats};
+use crate::paint;
 use crate::tessellate::{self, TessellationOptions};
+
+pub use crate::paint::representative_color;
 
 /// Physical size of the rendering surface, in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -207,18 +212,21 @@ impl FrameRenderer {
             if fill.paint.is_none() || fill.opacity <= 0.0 {
                 continue;
             }
-            let color = representative_color(&fill.paint);
             let layer = tessellate::fill_mesh(
                 &object.path,
                 &transform,
-                vertex_color(color, fill.opacity * style.opacity),
+                &fill.paint,
+                fill.opacity * style.opacity,
                 fill.fill_rule,
                 &self.config.tessellation,
             );
             if !layer.is_empty() {
                 produced.fill = true;
                 mesh.append(layer);
-                key.get_or_insert(mesh_key(style.blend_mode, color));
+                key.get_or_insert(mesh_key(
+                    style.blend_mode,
+                    paint::representative_color(&fill.paint),
+                ));
             }
         }
 
@@ -226,19 +234,21 @@ impl FrameRenderer {
             if stroke.paint.is_none() {
                 continue;
             }
-            let color = representative_color(&stroke.paint);
             let layer = tessellate::stroke_mesh(
                 &object.path,
                 &transform,
                 stroke,
                 surface_scale,
-                vertex_color(color, style.opacity),
+                style.opacity,
                 &self.config.tessellation,
             );
             if !layer.is_empty() {
                 produced.stroke = true;
                 mesh.append(layer);
-                key.get_or_insert(mesh_key(style.blend_mode, color));
+                key.get_or_insert(mesh_key(
+                    style.blend_mode,
+                    paint::representative_color(&stroke.paint),
+                ));
             }
         }
 
@@ -262,24 +272,6 @@ fn mesh_key(blend: BlendMode, color: Rgba8) -> BatchKey {
     BatchKey {
         blend,
         color: [color.r, color.g, color.b, color.a],
-    }
-}
-
-/// The color a paint contributes to the scaffold geometry: the paint's
-/// own solid color, or a representative color for gradients (first stop /
-/// first mesh vertex) until the gradient pipelines land.
-#[must_use]
-pub fn representative_color(paint: &Paint) -> Rgba8 {
-    match paint {
-        Paint::None => Rgba8::BLACK,
-        Paint::Solid(color) => *color,
-        Paint::LinearGradient(g) | Paint::RadialGradient(g) => {
-            g.stops.first().map_or(Rgba8::BLACK, |stop| stop.color)
-        }
-        Paint::Mesh(mesh) => mesh
-            .vertices
-            .first()
-            .map_or(Rgba8::BLACK, |vertex| vertex.color),
     }
 }
 
@@ -318,7 +310,7 @@ pub trait RendererBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ink_core::{NotebookId, Style};
+    use ink_core::{Fill, FillRule, Gradient, GradientStop, NotebookId, Paint, Style};
     use ink_geometry::{Path, Rect, Vec2};
 
     fn rect_object(x: f64, y: f64, color: Rgba8) -> VectorObject {
@@ -394,5 +386,75 @@ mod tests {
             representative_color(&Paint::LinearGradient(gradient)),
             Rgba8::rgb(9, 9, 9)
         );
+    }
+
+    #[test]
+    fn gradient_fills_produce_varying_vertex_colors_through_the_plan() {
+        let mut page = Page::new(NotebookId::from_bytes([1; 16]), "P");
+        let mut object = rect_object(0.0, 0.0, Rgba8::BLACK);
+        object.style = Style {
+            fills: vec![Fill {
+                paint: Paint::LinearGradient(Gradient {
+                    stops: vec![
+                        GradientStop::new(0.0, Rgba8::new(0, 0, 0, 255)),
+                        GradientStop::new(1.0, Rgba8::new(255, 255, 255, 255)),
+                    ],
+                    start: Vec2::ZERO,
+                    end: Vec2::new(40.0, 0.0),
+                }),
+                opacity: 1.0,
+                fill_rule: FillRule::NonZero,
+            }],
+            ..Style::empty()
+        };
+        page.scene.insert(object);
+
+        let renderer = FrameRenderer::default();
+        let plan = renderer.plan(&page, SurfaceSize::new(800.0, 600.0));
+        assert_eq!(plan.batches.len(), 1);
+        let mut min_red = f32::MAX;
+        let mut max_red = f32::MIN;
+        for v in &plan.batches[0].mesh.vertices {
+            min_red = min_red.min(v.color[0]);
+            max_red = max_red.max(v.color[0]);
+        }
+        assert!(min_red < 0.05, "black end present, got {min_red}");
+        assert!(max_red > 0.95, "white end present, got {max_red}");
+    }
+
+    #[test]
+    fn dashed_strokes_leave_gaps_in_the_planned_mesh() {
+        let mut page = Page::new(NotebookId::from_bytes([1; 16]), "P");
+        let mut path = Path::new();
+        path.move_to(Vec2::ZERO);
+        path.line_to(Vec2::new(100.0, 0.0));
+        let mut object = VectorObject::new_path(path);
+        object.style = Style::stroked(Rgba8::BLACK, 4.0);
+        object.style.strokes[0].dash = vec![10.0, 10.0];
+        page.scene.insert(object);
+
+        let renderer = FrameRenderer::default();
+        let plan = renderer.plan(&page, SurfaceSize::new(800.0, 600.0));
+        assert_eq!(plan.stats.submitted_objects, 1);
+        let vertices = &plan.batches[0].mesh.vertices;
+        assert!(!vertices.is_empty());
+        let min_x = vertices.iter().map(|v| v.pos[0]).fold(f32::MAX, f32::min);
+        let max_x = vertices.iter().map(|v| v.pos[0]).fold(f32::MIN, f32::max);
+        // The pattern ends on an off-run [90, 100]: dash geometry spans
+        // [0, 90] only.
+        assert!(
+            max_x - min_x > 85.0 && max_x - min_x <= 90.05,
+            "dashes span the on-runs, got width {}",
+            max_x - min_x
+        );
+        // Screen-space gaps: the off-runs (10, 20), (30, 40) and (70, 80)
+        // relative to the line start must stay empty.
+        for (from, to) in [(10.5, 19.5), (30.5, 39.5), (70.5, 79.5)] {
+            let (lo, hi) = (min_x + from, min_x + to);
+            assert!(
+                vertices.iter().all(|v| v.pos[0] <= lo || v.pos[0] >= hi),
+                "unexpected geometry in the gap ({lo}, {hi})"
+            );
+        }
     }
 }
