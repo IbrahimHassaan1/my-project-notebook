@@ -1,7 +1,7 @@
 # Contract: Supported SVG Subset (v1.0)
 
-- **Status:** Normative for the SVG exporter/importer work (gates E4-T6) and
-  referenced by E5 import/export tasks.
+- **Status:** Normative for the SVG exporter/importer work (gates E4-T6/E4-T7)
+  and referenced by E5 import/export tasks.
 - **Task:** E2-T6 (supported primitives, attributes, transforms and style
   features; behavior for unsupported features; diagnostics policy).
 - **Related:** spec FR-003 / SC-003 (lossless round-trip when possible),
@@ -119,12 +119,38 @@ exporter maps the returned object-space points through the object
 transform. Import yields individual filled paths — mesh structure is not
 reconstructible (Tier D, documented).
 
+### 4.3 Text (E4-T7)
+
+Editable text exports as `<text>` (canonical form): `font-family` carries
+the stored chain **verbatim**, `font-size` the em size, `text-anchor` the
+alignment, `letter-spacing` is written only when nonzero, and every line is
+a `<tspan>` with explicit absolute `x`/`y`. Outline geometry from
+convert-to-outlines exports exactly like any other `<path>` — nothing about
+it is text-specific.
+
+| SVG | Tier | Mapping |
+| --- | --- | --- |
+| `<text>` with plain content / `<tspan>` lines | L | `TextSpec.text`; a tspan-per-line import joins lines with `\n`; `x`/`y` + `transform` place the anchor |
+| `font-family` (any value) | L (stored) / D (render) | Stored verbatim as the chain; rendering resolves through `ink_tools::resolve_family` (`crates/tools/src/text.rs`): the first family with a shipped face wins, otherwise the built-in `Ink Matrix` face renders the text (`IMP_FONT_UNKNOWN`, info). No font is ever embedded or fetched — rendering is deterministic on every platform |
+| `font-size` (> 0, user units) | L | `TextSpec.font_size`; missing → 16 (`IMP_TEXT_SIZE_DEFAULTED`) |
+| `letter-spacing` (absolute lengths) | L | `TextSpec.letter_spacing`; `normal`/missing → 0 |
+| `text-anchor` start/middle/end | L | `TextAlign::{Left, Center, Right}` |
+| `font-weight`, `font-style`, `font-stretch` | D | Ignored, single face (`IMP_FONT_VARIANT_IGNORED`) |
+| per-line `y`/`dy` on tspans | D | `line_height` = Δy / font-size; inconsistent or absent advance → the model default 1.2 (`IMP_TEXT_LINE_HEIGHT_APPROXIMATED`, stable after first import) |
+| `<textPath>`, `rotate`, `textLength`, `lengthAdjust`, `dx`/`dy` lists, `writing-mode`, `dominant-baseline` | X | `IMP_UNSUPPORTED_DROPPED` per element/attribute |
+| text object with custom outline geometry (e.g. on-path text laid out by `ink_tools::layout_on_path`) | D | Exported as outlined `<path>`s (`EXP_TEXT_OUTLINED`); geometry is exact, but the editable payload does not survive import (path objects) |
+
+Fallback rules (T7.4): unknown families render with the built-in face and
+characters outside its table render the `?` glyph — both deterministic and
+covered by `crates/tools/src/text.rs` tests. The exporter keeps the chain
+verbatim so that other SVG consumers can substitute their own fonts; the
+app's own round trip always reproduces the stored `TextSpec` exactly.
+
 ## 5. Out-of-subset elements (all Tier X unless noted)
 
 Dropped with `IMP_UNSUPPORTED_DROPPED` + element name, subtree skipped:
 
-`<use>`, `<symbol>`, `<switch>`, `<text>`, `<tspan>`, `<textPath>`
-(deferred to the typography epic), `<image>`, `<foreignObject>`, `<pattern>`,
+`<use>`, `<symbol>`, `<switch>`, `<image>`, `<foreignObject>`, `<pattern>`,
 `<clipPath>` and `clip-path` attribute, `<mask>` and `mask` attribute,
 `<filter>` and `filter` attribute, `<marker>` and `marker-*` attributes,
 `<animate>`, `<animateTransform>`, `<set>`, `<script>`, `<style>`
@@ -176,8 +202,11 @@ ImportWarning { code: &'static str, message: String, element: Option<String>, co
   gradients live in `<defs>` with `userSpaceOnUse`; transforms are single
   `matrix(...)`.
 - `stroke-dasharray` is emitted from `Stroke.dash` when non-empty.
+- Text objects export as the canonical `<text>` form (§4.3) when their
+  outlines are empty or exactly the built-in layout; text with custom
+  outlines (e.g. on-path) exports as `<path>` with `EXP_TEXT_OUTLINED`.
 
-## 9. Test obligations (binding for E4-T6)
+## 9. Test obligations (binding for E4-T6/E4-T7)
 
 1. A feature corpus covering every Tier-L row must round-trip with node
    equality of the ink model (ids/timestamps excluded).
