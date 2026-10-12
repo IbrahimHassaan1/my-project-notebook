@@ -14,6 +14,8 @@
 //! - [`node_edit`]: direct node/handle editing of an existing path
 //! - [`boolean`]: union/subtract/intersect/exclude between objects (E4-T4)
 //! - [`mesh`]: gradient-mesh creation and control-point editing (E4-T6)
+//! - [`text`]: typography — built-in vector font, layout, text-on-path,
+//!   outlines and font fallback (E4-T7)
 //! - [`optimize`]: large-artwork layer optimization (E3-T7.3)
 
 pub mod boolean;
@@ -24,6 +26,7 @@ pub mod optimize;
 pub mod pen;
 pub mod shape;
 pub mod snap;
+pub mod text;
 
 pub use boolean::{boolean_objects, boolean_objects_as_new};
 pub use input::{Stroke, StrokeBuilder, StrokeConfig, StrokeSample, width_for_pressure};
@@ -36,3 +39,7 @@ pub use optimize::{OptimizeReport, merge_same_style, simplify_scene};
 pub use pen::PenTool;
 pub use shape::{ShapeKind, ShapeModifiers, ellipse_path, line_path, polygon_path, rect_path};
 pub use snap::{SnapConfig, SnapEngine, parse_numeric_point};
+pub use text::{
+    DEFAULT_FAMILY, TextSession, is_font_available, layout_on_path, layout_path, relayout,
+    resolve_family, text_object, to_outlines,
+};
