@@ -128,6 +128,27 @@ fn reports_round_trip_through_disk() {
     );
 }
 
+/// E3-T6.4: the harness executes the extreme-coordinate workload shape in
+/// CI. Tiny scale for debug-build speed; the 10k/extreme configuration is
+/// pinned by `WorkloadConfig` defaults and the `--extreme` CLI flag.
+#[test]
+fn extreme_coordinate_workload_runs_through_the_harness() {
+    let config = WorkloadConfig {
+        extreme: true,
+        ..tiny_config()
+    };
+    let run = BenchRun::run(&config).expect("extreme workload runs");
+    let report = run.to_json();
+    assert_eq!(report["workload"]["extreme"], true);
+    assert_eq!(report["workload"]["objects"], 60);
+    assert!(
+        report["results"]["frame_time_ms"]["median"]
+            .as_f64()
+            .is_some_and(|v| v.is_finite()),
+        "frame-time median must be recorded"
+    );
+}
+
 #[test]
 fn percentile_ordering_holds_for_phase_samples() {
     let samples: Vec<Duration> = (0..100u64).map(Duration::from_millis).collect();

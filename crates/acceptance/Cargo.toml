@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 ink-geometry = { path = "../geometry" }
-ink-core = { path = "../core" }
+ink-core = { path = "../core", features = ["testkit"] }
 ink-storage = { path = "../storage" }
 ink-state = { path = "../state" }
 ink-rendering = { path = "../rendering" }
