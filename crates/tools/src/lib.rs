@@ -12,8 +12,10 @@
 //! - [`shape`]: shape primitives (rectangle, ellipse, polygon, line)
 //! - [`snap`]: snapping, constraint modifiers and numeric input
 //! - [`node_edit`]: direct node/handle editing of an existing path
+//! - [`boolean`]: union/subtract/intersect/exclude between objects (E4-T4)
 //! - [`optimize`]: large-artwork layer optimization (E3-T7.3)
 
+pub mod boolean;
 pub mod input;
 pub mod node_edit;
 pub mod optimize;
@@ -21,6 +23,7 @@ pub mod pen;
 pub mod shape;
 pub mod snap;
 
+pub use boolean::{boolean_objects, boolean_objects_as_new};
 pub use input::{Stroke, StrokeBuilder, StrokeConfig, StrokeSample, width_for_pressure};
 pub use node_edit::NodeEditSession;
 pub use optimize::{OptimizeReport, merge_same_style, simplify_scene};
