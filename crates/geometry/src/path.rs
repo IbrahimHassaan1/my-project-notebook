@@ -31,6 +31,20 @@ impl Verb {
     }
 }
 
+/// A flattened subpath: an ordered polyline plus whether the original
+/// subpath was closed.
+///
+/// Closed subpaths repeat their start point as the final point, so walking
+/// consecutive pairs of `points` covers the full ring including the closing
+/// segment (same convention as [`Path::flatten`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlattenedSubpath {
+    /// The polyline points.
+    pub points: Vec<Vec2>,
+    /// Whether the source subpath ended with a `Close` verb.
+    pub closed: bool,
+}
+
 /// A path segment as yielded by [`Path::segments`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PathSegment {
@@ -282,29 +296,43 @@ impl Path {
     /// Closed subpaths repeat their start point at the end of their polyline.
     #[must_use]
     pub fn flatten(&self, tolerance: f64) -> Vec<Vec<Vec2>> {
+        self.flatten_subpaths(tolerance)
+            .into_iter()
+            .filter(|s| s.points.len() >= 2)
+            .map(|s| s.points)
+            .collect()
+    }
+
+    /// [`Path::flatten`] with per-subpath structure: each polyline carries
+    /// whether its subpath was closed. Bare `MoveTo` subpaths (no following
+    /// segments) are kept as single-point polylines so callers can preserve
+    /// or skip them explicitly.
+    #[must_use]
+    pub fn flatten_subpaths(&self, tolerance: f64) -> Vec<FlattenedSubpath> {
         let tolerance = if tolerance.is_finite() && tolerance > 0.0 {
             tolerance
         } else {
             0.25
         };
-        let mut polylines: Vec<Vec<Vec2>> = Vec::new();
+        let mut subpaths: Vec<FlattenedSubpath> = Vec::new();
         let mut current: Option<Vec<Vec2>> = None;
-        let mut subpath_start = Vec2::ZERO;
         for segment in self.segments() {
             match segment {
                 PathSegment::MoveTo { to } => {
-                    current = Some(vec![to]);
-                    subpath_start = to;
-                }
-                PathSegment::Line { to, .. } => {
-                    if let Some(line) = current.as_mut() {
-                        line.push(to);
+                    if let Some(line) = current.take() {
+                        subpaths.push(FlattenedSubpath {
+                            points: line,
+                            closed: false,
+                        });
                     }
+                    current = Some(vec![to]);
+                }
+                PathSegment::Line { from, to } => {
+                    start_at(&mut current, from).push(to);
                 }
                 PathSegment::Quad { from, ctrl, to } => {
-                    if let Some(line) = current.as_mut() {
-                        flatten_quad(from, ctrl, to, tolerance, line);
-                    }
+                    let line = start_at(&mut current, from);
+                    flatten_quad(from, ctrl, to, tolerance, line);
                 }
                 PathSegment::Cubic {
                     from,
@@ -312,27 +340,34 @@ impl Path {
                     ctrl2,
                     to,
                 } => {
-                    if let Some(line) = current.as_mut() {
-                        flatten_cubic(from, ctrl1, ctrl2, to, tolerance, line);
-                    }
+                    let line = start_at(&mut current, from);
+                    flatten_cubic(from, ctrl1, ctrl2, to, tolerance, line);
                 }
                 PathSegment::Close { to, .. } => {
                     if let Some(mut line) = current.take() {
                         line.push(to);
-                        polylines.push(line);
+                        subpaths.push(FlattenedSubpath {
+                            points: line,
+                            closed: true,
+                        });
                     }
-                    current = Some(vec![subpath_start]);
-                    subpath_start = to;
                 }
             }
         }
         if let Some(line) = current.take() {
-            if line.len() >= 2 {
-                polylines.push(line);
-            }
+            subpaths.push(FlattenedSubpath {
+                points: line,
+                closed: false,
+            });
         }
-        polylines
+        subpaths
     }
+}
+
+/// Returns the open polyline under construction, starting one at `from`
+/// when the previous segment ended a subpath (`MoveTo` or `Close`).
+fn start_at(current: &mut Option<Vec<Vec2>>, from: Vec2) -> &mut Vec<Vec2> {
+    current.get_or_insert_with(|| vec![from])
 }
 
 fn flatten_quad(from: Vec2, ctrl: Vec2, to: Vec2, tolerance: f64, out: &mut Vec<Vec2>) {
@@ -358,7 +393,11 @@ fn flatten_cubic(
     tolerance: f64,
     out: &mut Vec<Vec2>,
 ) {
-    let d = ((ctrl1 - from) + (ctrl2 - ctrl1) + (to - ctrl2)).length();
+    // The deviation of a cubic from its chord is at most 3/4 of the
+    // distance from the control points to their linear handle positions.
+    let e1 = from + (to - from) * (1.0 / 3.0);
+    let e2 = from + (to - from) * (2.0 / 3.0);
+    let d = 0.75 * ctrl1.distance(e1).max(ctrl2.distance(e2));
     if d <= tolerance {
         out.push(to);
         return;

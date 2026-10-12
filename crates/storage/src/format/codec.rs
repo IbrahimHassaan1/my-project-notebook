@@ -9,7 +9,7 @@
 use ink_core::{
     BlendMode, Fill, FillRule, Gradient, GradientStop, LineCap, LineJoin, MeshGradient, MeshVertex,
     Notebook, NotebookId, ObjectId, ObjectKind, Page, PageId, Paint, Scene, Stroke, Style,
-    TimestampMs, VectorObject, Viewport,
+    TextAlign, TextSpec, TimestampMs, VectorObject, Viewport,
 };
 use ink_geometry::{Affine, Path, Rgba8, Vec2, Verb};
 
@@ -161,6 +161,19 @@ fn enc_style(enc: &mut Encoder, style: &Style) {
     });
 }
 
+fn enc_text(enc: &mut Encoder, text: &TextSpec) {
+    enc.string(&text.text);
+    enc.string(&text.font_family);
+    enc.f64(text.font_size);
+    enc.f64(text.line_height);
+    enc.f64(text.letter_spacing);
+    enc.u8(match text.align {
+        TextAlign::Left => 0,
+        TextAlign::Center => 1,
+        TextAlign::Right => 2,
+    });
+}
+
 fn enc_object(enc: &mut Encoder, obj: &VectorObject) {
     enc.bytes(&obj.id.to_bytes());
     match &obj.kind {
@@ -171,6 +184,10 @@ fn enc_object(enc: &mut Encoder, obj: &VectorObject) {
             for child in children {
                 enc.bytes(&child.to_bytes());
             }
+        }
+        ObjectKind::Text { text } => {
+            enc.u8(2);
+            enc_text(enc, text);
         }
     }
     enc_path(enc, &obj.path);
@@ -492,6 +509,9 @@ fn dec_object(dec: &mut Decoder<'_>) -> Result<VectorObject, FormatError> {
             }
             ObjectKind::Group { children }
         }
+        2 => ObjectKind::Text {
+            text: Box::new(dec_text(dec)?),
+        },
         other => {
             return Err(FormatError::UnknownTag {
                 what: "object kind",
@@ -516,6 +536,33 @@ fn dec_object(dec: &mut Decoder<'_>) -> Result<VectorObject, FormatError> {
         style,
         z_index,
         name,
+    })
+}
+
+fn dec_text(dec: &mut Decoder<'_>) -> Result<TextSpec, FormatError> {
+    let text = dec.string(MAX_STRING_LEN)?;
+    let font_family = dec.string(MAX_STRING_LEN)?;
+    let font_size = dec.f64()?;
+    let line_height = dec.f64()?;
+    let letter_spacing = dec.f64()?;
+    let align = match dec.u8()? {
+        0 => TextAlign::Left,
+        1 => TextAlign::Center,
+        2 => TextAlign::Right,
+        other => {
+            return Err(FormatError::UnknownTag {
+                what: "text alignment",
+                value: other,
+            });
+        }
+    };
+    Ok(TextSpec {
+        text,
+        font_family,
+        font_size,
+        line_height,
+        letter_spacing,
+        align,
     })
 }
 

@@ -184,6 +184,12 @@ impl FrameRenderer {
             // entries in the scene and render on their own.
             return None;
         }
+        if matches!(object.kind, ink_core::ObjectKind::Text { .. }) && object.path.is_empty() {
+            // Text objects without generated outlines have nothing to
+            // tessellate yet; outline geometry is filled by the typography
+            // pipeline before rendering.
+            return None;
+        }
         let transform = object.transform.compose(world_to_screen);
         if !transform.is_finite() {
             return None;

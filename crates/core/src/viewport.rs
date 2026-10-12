@@ -5,6 +5,10 @@ pub const MIN_ZOOM: f64 = 0.0001;
 /// Upper zoom bound (64,000%).
 pub const MAX_ZOOM: f64 = 640.0;
 
+/// Fraction of a screen pixel used as the renormalization grid step: fine
+/// enough to be invisible, coarse enough to absorb floating-point dust.
+const RENORMALIZE_GRID_FRACTION: f64 = 1.0 / 4096.0;
+
 /// A page camera: what world point sits at the surface center and how many
 /// screen pixels represent one world unit.
 ///
@@ -108,6 +112,63 @@ impl Viewport {
         let factor = zoom / self.zoom;
         self.zoom_by_at(factor, screen_point, surface_w, surface_h);
     }
+
+    /// Converts a surface point (logical pixels) to world/canvas
+    /// coordinates (E3-T3.2).
+    #[must_use]
+    pub fn screen_to_canvas(&self, screen: Vec2, surface_w: f64, surface_h: f64) -> Vec2 {
+        self.screen_to_world(surface_w, surface_h)
+            .transform_point(screen)
+    }
+
+    /// Converts a world point to surface (logical pixel) coordinates.
+    #[must_use]
+    pub fn canvas_to_screen(&self, world: Vec2, surface_w: f64, surface_h: f64) -> Vec2 {
+        self.world_to_screen(surface_w, surface_h)
+            .transform_point(world)
+    }
+
+    /// Snaps the center onto a world-space grid finer than a screen pixel,
+    /// absorbing floating-point dust accumulated by incremental pans while
+    /// moving the image by at most a quarter of a pixel (E3-T2.4).
+    ///
+    /// The grid step scales with zoom (`1 / (zoom * 4096)` world units), so
+    /// the correction is imperceptible at every zoom level. Coordinates too
+    /// large for a representable sub-pixel snap are left untouched.
+    pub fn renormalize(&mut self) {
+        let step = RENORMALIZE_GRID_FRACTION / self.zoom;
+        let max_shift = 0.25 / self.zoom;
+        if !step.is_finite() || step <= 0.0 || !max_shift.is_finite() {
+            return;
+        }
+        for coord in [&mut self.center.x, &mut self.center.y] {
+            let snapped = (*coord / step).round() * step;
+            if snapped.is_finite() && (snapped - *coord).abs() <= max_shift {
+                *coord = snapped;
+            }
+        }
+    }
+
+    /// The worst screen→world→screen round-trip error in logical pixels
+    /// over a 5×5 probe grid of the surface: the reversibility check
+    /// required by E3-T2.4.
+    #[must_use]
+    pub fn reversible_error(&self, surface_w: f64, surface_h: f64) -> f64 {
+        let to_world = self.screen_to_world(surface_w, surface_h);
+        let to_screen = self.world_to_screen(surface_w, surface_h);
+        let mut worst = 0.0_f64;
+        for iy in 0..=4 {
+            for ix in 0..=4 {
+                let p = Vec2::new(
+                    surface_w * f64::from(ix) / 4.0,
+                    surface_h * f64::from(iy) / 4.0,
+                );
+                let back = to_screen.transform_point(to_world.transform_point(p));
+                worst = worst.max(back.distance(p));
+            }
+        }
+        worst
+    }
 }
 
 /// Clamps a zoom factor into the supported range; invalid values fall back
@@ -197,5 +258,56 @@ mod tests {
         let br = m.transform_point(Vec2::new(rect.right(), rect.bottom()));
         assert!((tl.x).abs() < 1e-9 && (tl.y).abs() < 1e-9);
         assert!((br.x - 800.0).abs() < 1e-9 && (br.y - 600.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn screen_canvas_converters_round_trip_at_extreme_coordinates() {
+        let vp = Viewport::new(Vec2::new(-4.2e9, 3.3e9), 8.0);
+        let screen = Vec2::new(1273.0, 41.0);
+        let world = vp.screen_to_canvas(screen, 2560.0, 1440.0);
+        let back = vp.canvas_to_screen(world, 2560.0, 1440.0);
+        assert!((back - screen).length() < 1e-6, "{back:?}");
+        // The surface center maps to the viewport center exactly.
+        let mid = vp.screen_to_canvas(Vec2::new(1280.0, 720.0), 2560.0, 1440.0);
+        assert!(mid.distance(vp.center) < 1e-6);
+    }
+
+    #[test]
+    fn renormalize_absorbs_subpixel_dust_and_is_idempotent() {
+        let mut vp = Viewport::new(Vec2::new(500.0, -250.0), 1.0);
+        // Simulate accumulated dust: a sub-grid nudge around a grid point.
+        vp.center.x += 1e-12;
+        vp.renormalize();
+        assert_eq!(vp.center, Vec2::new(500.0, -250.0));
+        // A second call changes nothing (fixed point).
+        let before = vp.center;
+        vp.renormalize();
+        assert_eq!(vp.center, before);
+    }
+
+    #[test]
+    fn pan_out_and_back_returns_to_the_exact_grid_point() {
+        let mut vp = Viewport::new(Vec2::new(500.0, -250.0), 1.0);
+        let start = vp.center;
+        for _ in 0..10 {
+            vp.pan_by_screen_delta(-3.7, 2.9);
+            vp.renormalize();
+            vp.pan_by_screen_delta(3.7, -2.9);
+            vp.renormalize();
+        }
+        assert_eq!(vp.center, start);
+    }
+
+    #[test]
+    fn reversible_error_is_tiny_everywhere_and_after_renormalize() {
+        let mut vp = Viewport::new(Vec2::new(1e9, -1e9), 0.75);
+        assert!(vp.reversible_error(2560.0, 1440.0) < 1e-6);
+        vp.pan_by_screen_delta(13.3, -7.9);
+        vp.renormalize();
+        assert!(vp.reversible_error(2560.0, 1440.0) < 1e-6);
+        let tiny = Viewport::new(Vec2::new(0.0, 0.0), MIN_ZOOM);
+        assert!(tiny.reversible_error(2560.0, 1440.0) < 1e-6);
+        let huge = Viewport::new(Vec2::new(1e12, -1e12), MAX_ZOOM);
+        assert!(huge.reversible_error(2560.0, 1440.0) < 1e-3);
     }
 }

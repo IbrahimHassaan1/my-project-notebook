@@ -6,16 +6,19 @@
 //! change to the v1 encoding is caught; an intentional change must bump
 //! [`ink_storage::CURRENT_VERSION`] and regenerate the constants below.
 
-use ink_core::{Notebook, NotebookId, ObjectId, Page, PageId, Style, VectorObject, Viewport};
+use ink_core::{
+    Notebook, NotebookId, ObjectId, ObjectKind, Page, PageId, Style, TextAlign, TextSpec,
+    VectorObject, Viewport,
+};
 use ink_geometry::{Path as GPath, Rgba8, Vec2};
 use ink_storage::{crc32, decode_notebook, decode_page, encode_notebook, encode_page};
 use proptest::prelude::*;
 
 /// Golden fixtures: regenerate only together with a format version bump.
 const GOLDEN_PAGE_LEN: usize = 305;
-const GOLDEN_PAGE_CRC: u32 = 315_927_071;
+const GOLDEN_PAGE_CRC: u32 = 81_277_594;
 const GOLDEN_NOTEBOOK_LEN: usize = 82;
-const GOLDEN_NOTEBOOK_CRC: u32 = 2_916_601_631;
+const GOLDEN_NOTEBOOK_CRC: u32 = 1_883_501_361;
 
 fn sample_page(seed: u64, object_count: usize, extent: f64, extreme: bool) -> Page {
     let notebook_id = NotebookId::from_bytes([seed as u8; 16]);
@@ -96,6 +99,50 @@ fn page_round_trip_preserves_extreme_coordinates_exactly() {
     );
     let decoded = decode_page(&encode_page(&page).unwrap()).unwrap();
     assert_eq!(page, decoded);
+}
+
+#[test]
+fn text_objects_round_trip_with_metrics_and_alignment() {
+    let mut page = Page::new(NotebookId::from_bytes([0x44; 16]), "Text page");
+    let spec = TextSpec::new("Hello\nInkfinity", 14.0)
+        .with_font("Inter, sans-serif")
+        .with_align(TextAlign::Center);
+    let mut object = VectorObject::new_text(spec.clone());
+    object.id = ObjectId::from_bytes([0x55; 16]);
+    object.z_index = 3;
+    page.scene.insert(object);
+
+    let bytes = encode_page(&page).unwrap();
+    let decoded = decode_page(&bytes).unwrap();
+    assert_eq!(page, decoded);
+    let decoded_object = decoded
+        .scene
+        .get(ObjectId::from_bytes([0x55; 16]))
+        .expect("text object survives");
+    assert_eq!(decoded_object.kind.type_tag(), 2);
+    match &decoded_object.kind {
+        ObjectKind::Text { text } => {
+            assert_eq!(**text, spec);
+            assert_eq!(text.align, TextAlign::Center);
+            assert!(text.estimated_bounds().is_finite());
+        }
+        other => panic!("expected a text object, got {other:?}"),
+    }
+}
+
+#[test]
+fn v1_files_decode_through_the_identity_migration() {
+    let notebook = golden_notebook();
+    let mut bytes = encode_notebook(&notebook).unwrap();
+    assert_eq!(
+        u16::from_le_bytes([bytes[4], bytes[5]]),
+        ink_storage::CURRENT_VERSION
+    );
+    // Rewind the version field to 1; the v1 payload is byte-identical to v2
+    // for any document without text objects, so it must still decode.
+    bytes[4] = 1;
+    bytes[5] = 0;
+    assert_eq!(decode_notebook(&bytes).unwrap(), notebook);
 }
 
 #[test]

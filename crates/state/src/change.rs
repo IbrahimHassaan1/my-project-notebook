@@ -213,6 +213,9 @@ fn object_bytes(object: &VectorObject) -> usize {
     if let ObjectKind::Group { children } = &object.kind {
         bytes += children.len() * 16;
     }
+    if let ObjectKind::Text { text } = &object.kind {
+        bytes += text.text.len() + text.font_family.len() + 64;
+    }
     bytes
 }
 

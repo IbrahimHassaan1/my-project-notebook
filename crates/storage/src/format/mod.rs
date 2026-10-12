@@ -5,7 +5,7 @@
 //! 0       4     magic "INKF"
 //! 4       2     format version (u16 LE)
 //! 6       1     file kind (1 = notebook index, 2 = page)
-//! 7       1     flags (must be 0 in v1)
+//! 7       1     flags (must be 0)
 //! 8       8     payload length in bytes (u64 LE)
 //! 16      4     payload CRC-32 (u32 LE, IEEE, over the payload bytes)
 //! 20      N     payload (kind-specific, see docs/architecture/geometry-format.md)
@@ -32,7 +32,7 @@ use crate::error::FormatError;
 /// File magic.
 pub const MAGIC: [u8; 4] = *b"INKF";
 /// Format version written by this build.
-pub const CURRENT_VERSION: u16 = 1;
+pub const CURRENT_VERSION: u16 = 2;
 /// Fixed header size in bytes.
 pub const HEADER_LEN: usize = 20;
 
@@ -139,7 +139,9 @@ fn split(bytes: &[u8]) -> Result<(FileKind, u16, &[u8]), FormatError> {
 /// unit-tested with frozen input/output fixtures.
 fn migrate(kind: FileKind, from_version: u16, payload: Vec<u8>) -> Result<Vec<u8>, FormatError> {
     match from_version {
-        // No older versions exist yet; v1 is the baseline.
+        // v2 added only new object-kind tag values (text objects); v1
+        // payloads are byte-identical and decode as-is.
+        1 => Ok(payload),
         v if v == CURRENT_VERSION => Ok(payload),
         other => {
             let _ = kind;

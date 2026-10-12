@@ -3,6 +3,7 @@ use ink_geometry::{Affine, Path, Rect};
 use crate::error::CoreError;
 use crate::ids::ObjectId;
 use crate::style::Style;
+use crate::text::TextSpec;
 
 /// The structural kind of a vector object.
 #[derive(Clone, Debug, PartialEq)]
@@ -14,6 +15,12 @@ pub enum ObjectKind {
         /// Child object ids in paint order.
         children: Vec<ObjectId>,
     },
+    /// A text object (E4-T7). `path` stays empty until layout or
+    /// convert-to-outlines fills it with outline geometry.
+    Text {
+        /// Editable text payload.
+        text: Box<TextSpec>,
+    },
 }
 
 impl ObjectKind {
@@ -23,6 +30,7 @@ impl ObjectKind {
         match self {
             Self::Path => 0,
             Self::Group { .. } => 1,
+            Self::Text { .. } => 2,
         }
     }
 }
@@ -79,6 +87,22 @@ impl VectorObject {
         }
     }
 
+    /// Creates a text object with default styling.
+    #[must_use]
+    pub fn new_text(text: TextSpec) -> Self {
+        Self {
+            id: ObjectId::new(),
+            kind: ObjectKind::Text {
+                text: Box::new(text),
+            },
+            path: Path::new(),
+            transform: Affine::IDENTITY,
+            style: Style::default(),
+            z_index: 0,
+            name: None,
+        }
+    }
+
     /// Builder-style: attach a name.
     #[must_use]
     pub fn with_name(mut self, name: impl Into<String>) -> Self {
@@ -102,9 +126,16 @@ impl VectorObject {
 
     /// World-space bounds of the geometry (control-point bounds, transformed).
     /// Groups return `None`; the scene computes group bounds from children.
+    /// Text without outline geometry reports its estimated layout bounds.
     #[must_use]
     pub fn world_bounds(&self) -> Option<Rect> {
-        let local = self.path.bounds()?;
+        let local = match &self.kind {
+            ObjectKind::Text { text } if self.path.is_empty() => text.estimated_bounds(),
+            _ => self.path.bounds()?,
+        };
+        if !local.is_finite() {
+            return None;
+        }
         Some(transform_rect(&self.transform, &local))
     }
 
@@ -150,6 +181,20 @@ impl VectorObject {
                         id: self.id,
                         detail: "group cannot contain itself".into(),
                     });
+                }
+            }
+            ObjectKind::Text { text } => {
+                text.validate().map_err(|detail| CoreError::InvalidObject {
+                    id: self.id,
+                    detail,
+                })?;
+                // The path is empty until outlines are generated; once
+                // present it must be valid geometry.
+                if !self.path.is_empty() {
+                    self.path.validate().map_err(|e| CoreError::InvalidObject {
+                        id: self.id,
+                        detail: e.to_string(),
+                    })?;
                 }
             }
         }
