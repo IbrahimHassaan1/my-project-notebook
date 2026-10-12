@@ -1,17 +1,25 @@
-# Extract the epics docx to plaintext (paragraph-preserving).
-# Mirrors extract_brd.ps1 but keeps one line per Word paragraph so the
-# epic/task/subtask structure survives the tag strip.
+# Robust epics/tasks extractor using .NET Zip API (mirrors extract_brd_safe.ps1)
 $cwd = Get-Location
-$file = Get-ChildItem -Path $cwd -Filter 'Inkfinity Epics*' -File | Select-Object -First 1
-if (-not $file) { Write-Error 'Epics file not found'; exit 2 }
-$tmp = Join-Path $cwd 'tmp_epics_x'
+$file = Get-ChildItem -Path $cwd -Filter 'Inkfinity Epics*' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $file) {
+    Write-Error 'Epics file not found in current directory'
+    exit 2
+}
+$tmp = Join-Path $cwd 'tmp_epics'
 if (Test-Path $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
-Expand-Archive -LiteralPath $file.FullName -DestinationPath $tmp -Force
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+try {
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($file.FullName, $tmp)
+} catch {
+    Write-Error "Failed to extract DOCX as ZIP: $($_.Exception.Message)"
+    exit 3
+}
 $docpath = Join-Path $tmp 'word\document.xml'
-if (-not (Test-Path $docpath)) { Write-Error 'document.xml not found in docx'; exit 3 }
+if (-not (Test-Path $docpath)) { Write-Error 'document.xml not found in extracted docx'; exit 4 }
 $xml = Get-Content -LiteralPath $docpath -Raw
-# Paragraph-preserving crude strip: one line per </w:p>, then remove tags.
-$text = $xml -replace '</w:p>', "`n" -replace '<[^>]+>', '' -replace '&amp;', '&' -replace '&lt;', '<' -replace '&gt;', '>' -replace '&quot;', '"' -replace '&apos;', "'"
+# Preserve paragraph boundaries, then strip tags.
+$text = $xml -replace '</w:p>', "`n" -replace '<[^>]+>', ''
+$text = $text -replace '&amp;', '&' -replace '&lt;', '<' -replace '&gt;', '>'
 $out = Join-Path $cwd 'tmp_epics.txt'
 Set-Content -LiteralPath $out -Value $text -Encoding UTF8
-Write-Output "Extracted to $out ($((Get-Item $out).Length) bytes)"
+Write-Output "Extracted to $out"

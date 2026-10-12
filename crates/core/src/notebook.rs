@@ -133,8 +133,10 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::{Notebook, Page};
-    use crate::ids::NotebookId;
-    use ink_geometry::Vec2;
+    use crate::error::CoreError;
+    use crate::ids::{NotebookId, ObjectId, PageId};
+    use crate::vector::{ObjectKind, VectorObject};
+    use ink_geometry::{Affine, Path, Vec2};
 
     #[test]
     fn page_ownership_is_enforced() {
@@ -146,6 +148,24 @@ mod tests {
 
         let alien = Page::new(NotebookId::new(), "Alien");
         assert!(notebook.add_page(&alien).is_err());
+    }
+
+    #[test]
+    fn foreign_page_error_identifies_both_entities() {
+        let mut notebook = Notebook::new("Journal");
+        let alien = Page::new(NotebookId::new(), "Alien");
+        let err = notebook.add_page(&alien).unwrap_err();
+        assert_eq!(
+            err,
+            CoreError::ForeignPage {
+                notebook: notebook.id.as_uuid(),
+                page: alien.id.as_uuid(),
+            }
+        );
+        assert!(
+            notebook.is_empty(),
+            "a rejected page must not enter the index"
+        );
     }
 
     #[test]
@@ -166,6 +186,29 @@ mod tests {
     }
 
     #[test]
+    fn page_index_operations_are_total_on_unknown_pages() {
+        let mut notebook = Notebook::new("NB");
+        let ghost = PageId::new();
+        assert!(!notebook.remove_page(ghost));
+        assert!(!notebook.reorder_page(ghost, 0));
+        assert!(notebook.is_empty());
+    }
+
+    #[test]
+    fn reorder_clamps_beyond_end_to_last_position() {
+        let mut notebook = Notebook::new("NB");
+        let pages: Vec<Page> = (0..3)
+            .map(|i| Page::new(notebook.id, format!("P{i}")))
+            .collect();
+        for p in &pages {
+            notebook.add_page(p).unwrap();
+        }
+        let ids: Vec<_> = notebook.page_ids.clone();
+        assert!(notebook.reorder_page(ids[0], usize::MAX));
+        assert_eq!(notebook.page_ids, vec![ids[1], ids[2], ids[0]]);
+    }
+
+    #[test]
     fn validation_rejects_bad_viewport() {
         let notebook = Notebook::new("NB");
         let mut page = Page::new(notebook.id, "P");
@@ -173,5 +216,54 @@ mod tests {
         assert!(page.validate().is_err());
         let ok = Page::new(notebook.id, "P2");
         assert!(ok.validate().is_ok());
+    }
+
+    #[test]
+    fn validation_rejects_degenerate_viewports() {
+        let notebook = Notebook::new("NB");
+        for (center, zoom) in [
+            (Vec2::ZERO, 0.0),
+            (Vec2::ZERO, -1.0),
+            (Vec2::ZERO, f64::NAN),
+            (Vec2::new(f64::INFINITY, 0.0), 1.0),
+            (Vec2::new(0.0, f64::NEG_INFINITY), 1.0),
+        ] {
+            let mut page = Page::new(notebook.id, "P");
+            page.viewport.center = center;
+            page.viewport.zoom = zoom;
+            let err = page.validate().unwrap_err();
+            assert!(
+                matches!(&err, CoreError::MalformedScene(msg) if msg.contains("invalid viewport")),
+                "center {center:?} zoom {zoom} must be rejected, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validation_propagates_object_invariants() {
+        let notebook = Notebook::new("NB");
+
+        // A non-finite transform is caught at the object level.
+        let mut page = Page::new(notebook.id, "P");
+        let mut bad = VectorObject::new_path(Path::new());
+        bad.transform = Affine::translation(f64::NAN, 0.0);
+        page.scene.insert(bad.clone());
+        assert_eq!(
+            page.validate(),
+            Err(CoreError::InvalidObject {
+                id: bad.id,
+                detail: "transform contains non-finite values".into(),
+            })
+        );
+
+        // A group referencing a missing child is caught at the scene level.
+        let mut page = Page::new(notebook.id, "P2");
+        let ghost = ObjectId::new();
+        let mut group = VectorObject::new_path(Path::new());
+        group.kind = ObjectKind::Group {
+            children: vec![ghost],
+        };
+        page.scene.insert(group);
+        assert_eq!(page.validate(), Err(CoreError::ObjectNotFound(ghost)));
     }
 }
