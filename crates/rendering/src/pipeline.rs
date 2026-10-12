@@ -16,10 +16,9 @@
 //!    patterns split stroke geometry before tessellation (E4-T5.1);
 //! 3. **batch** — merge consecutive meshes sharing blend mode + color.
 //!
-//! Scaffold limitations (tracked in the rendering refinements epic): mesh
-//! gradient paints render as their representative solid color until the
-//! mesh stage lands (E4-T6), and non-`Normal` blend modes batch but
-//! composite as Normal in the v1 wgpu pipeline.
+//! Scaffold limitation (tracked in the rendering refinements epic):
+//! non-`Normal` blend modes batch but composite as Normal in the v1 wgpu
+//! pipeline.
 
 use std::time::Instant;
 

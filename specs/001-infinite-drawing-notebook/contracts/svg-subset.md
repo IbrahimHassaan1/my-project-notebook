@@ -86,7 +86,7 @@ CubicTo, Close; f64 points) plus an `Affine` object transform.
 | `stroke-linecap` butt/round/square | L | `LineCap` |
 | `stroke-linejoin` miter/round/bevel | L | `LineJoin` |
 | `stroke-miterlimit` | L | `Stroke.miter_limit` |
-| `stroke-dasharray` (absolute lengths) | L (model) | `Stroke.dash`; **renderer note:** the v1 scaffold renderer draws dashes as solid (tracked refinement), storage and round-trip are exact |
+| `stroke-dasharray` (absolute lengths) | L (model) | `Stroke.dash`; the renderer draws the pattern (E4-T5.1), and storage/round-trip are exact |
 | `stroke-dashoffset` | D | `IMP_DASH_OFFSET_IGNORED` (no model field) |
 | `vector-effect="non-scaling-stroke"` | D | `IMP_NON_SCALING_STROKE_IGNORED` |
 | `mix-blend-mode` / `style="mix-blend-mode"` (non-normal) | D | `IMP_BLEND_MODE_IGNORED` (model has the slot; import keeps Normal) |
@@ -108,10 +108,16 @@ CubicTo, Close; f64 points) plus an `Affine` object transform.
 
 ### 4.2 Meshes (non-SVG model feature)
 
-`Paint::Mesh` has no SVG equivalent. Export flattens each mesh paint into one
-`<path>` per triangle, in paint order, with solid per-vertex-averaged fill
-(`EXP_MESH_PAINT_FLATTENED`). Import yields individual filled paths — mesh
-structure is not reconstructible (Tier D, documented).
+`Paint::Mesh` has no SVG equivalent. Export **approximates**: each mesh
+paint flattens into one `<path>` per triangle — two per grid cell, in
+row-major cell order, split on the cell's corner-`00`-to-corner-`11`
+diagonal — with a solid fill equal to the rounded per-vertex average of
+the triangle's three corner colors (`EXP_MESH_PAINT_FLATTENED`). The
+executable reference for this approximation is
+`ink_rendering::flatten_mesh` (`crates/rendering/src/paint.rs`); the
+exporter maps the returned object-space points through the object
+transform. Import yields individual filled paths — mesh structure is not
+reconstructible (Tier D, documented).
 
 ## 5. Out-of-subset elements (all Tier X unless noted)
 

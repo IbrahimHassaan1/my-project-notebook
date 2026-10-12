@@ -19,11 +19,11 @@
 //! Everything except the backend compiles and is tested without a GPU,
 //! which keeps the renderer logic verifiable on any CI machine.
 //!
-//! Scaffold limitations (explicitly tracked, not hidden): mesh gradient
-//! paints render as a representative solid color until the mesh stage
-//! lands (E4-T6), and the v1 GPU pipeline composites every batch as
-//! Normal-blended. Dash patterns and linear/radial gradient paints render
-//! natively through the vertex-color path (E4-T5).
+//! Scaffold limitations (explicitly tracked, not hidden): the v1 GPU
+//! pipeline composites every batch as Normal-blended. Dash patterns,
+//! linear/radial gradients (E4-T5) and mesh gradients (E4-T6) render
+//! natively through the vertex-color path; [`flatten_mesh`] exposes the
+//! SVG-subset approximation for mesh paints (contract §4.2).
 
 pub mod batch;
 pub mod cull;
@@ -39,6 +39,6 @@ pub mod backend;
 pub use batch::{BatchKey, Batcher, DrawBatch};
 pub use mesh::{Mesh, Vertex, vertex_color};
 pub use metrics::{CullStats, FrameObserver, FrameStats};
-pub use paint::{representative_color, sample_paint};
+pub use paint::{MeshTriangle, flatten_mesh, representative_color, sample_paint};
 pub use pipeline::{FrameConfig, FrameRenderer, RenderPlan, RendererBackend, SurfaceSize};
 pub use tessellate::{TessellationOptions, fill_mesh, stroke_mesh};
