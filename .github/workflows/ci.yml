@@ -72,6 +72,7 @@ jobs:
         run: >-
           cargo check
           -p ink-geometry -p ink-core -p ink-storage -p ink-state -p ink-rendering
+          -p ink-tools
           --target aarch64-apple-ios
 
   wasm-check:
