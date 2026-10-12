@@ -420,6 +420,7 @@ dependencies = [
  "ink-rendering",
  "ink-state",
  "ink-storage",
+ "ink-tools",
  "tempfile",
 ]
 

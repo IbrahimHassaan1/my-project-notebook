@@ -16,6 +16,7 @@ ink-core = { path = "../core" }
 ink-storage = { path = "../storage" }
 ink-state = { path = "../state" }
 ink-rendering = { path = "../rendering" }
+ink-tools = { path = "../tools" }
 
 [dev-dependencies]
 tempfile = "3"
