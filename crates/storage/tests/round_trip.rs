@@ -10,7 +10,7 @@ use ink_core::{
     Notebook, NotebookId, ObjectId, ObjectKind, Page, PageId, Style, TextAlign, TextSpec,
     VectorObject, Viewport,
 };
-use ink_geometry::{Path as GPath, Rgba8, Vec2};
+use ink_geometry::{Affine, Path as GPath, Rgba8, Vec2};
 use ink_storage::{crc32, decode_notebook, decode_page, encode_notebook, encode_page};
 use proptest::prelude::*;
 
@@ -125,6 +125,98 @@ fn text_objects_round_trip_with_metrics_and_alignment() {
             assert_eq!(**text, spec);
             assert_eq!(text.align, TextAlign::Center);
             assert!(text.estimated_bounds().is_finite());
+        }
+        other => panic!("expected a text object, got {other:?}"),
+    }
+}
+
+#[test]
+fn mixed_kinds_groups_and_z_order_round_trip() {
+    // E4-T1 verification: the serializer covers every object kind the
+    // toolset produces — including groups — and the decode preserves the
+    // scene's exact paint order (z-index with stable ties).
+    let mut page = Page::new(NotebookId::from_bytes([0x66; 16]), "Mixed page");
+
+    let line = |from: Vec2, to: Vec2| {
+        let mut path = GPath::new();
+        path.move_to(from);
+        path.line_to(to);
+        path
+    };
+
+    let mut child_a = VectorObject::new_path(line(Vec2::ZERO, Vec2::new(10.0, 0.0)));
+    child_a.id = ObjectId::from_bytes([0xA1; 16]);
+    child_a.name = Some("child-a".into());
+    child_a.z_index = 5;
+
+    let mut child_b = VectorObject::new_path(line(Vec2::new(0.0, 5.0), Vec2::new(10.0, 5.0)));
+    child_b.id = ObjectId::from_bytes([0xA2; 16]);
+    child_b.z_index = 5; // tie with child_a: stable order must survive
+    child_b.style = Style::filled(Rgba8::rgb(1, 2, 3));
+
+    let mut group = VectorObject::new_group(vec![child_a.id, child_b.id]);
+    group.id = ObjectId::from_bytes([0xA3; 16]);
+    group.transform = Affine::translation(5.0, 6.0);
+    group.z_index = 7;
+
+    let mut text = VectorObject::new_text(
+        TextSpec::new("Mixed", 12.0)
+            .with_font("Inter")
+            .with_align(TextAlign::Right),
+    );
+    text.id = ObjectId::from_bytes([0xA4; 16]);
+    text.z_index = -2;
+
+    let mut under = VectorObject::new_path(line(Vec2::new(-3.0, -3.0), Vec2::new(3.0, 3.0)));
+    under.id = ObjectId::from_bytes([0xA5; 16]);
+    under.z_index = -5;
+
+    for object in [under, child_a, child_b, text, group] {
+        page.scene.insert(object);
+    }
+
+    let decoded = decode_page(&encode_page(&page).unwrap()).unwrap();
+    assert_eq!(page, decoded, "mixed-kind pages round-trip byte-faithfully");
+
+    let order: Vec<ObjectId> = decoded.scene.objects().iter().map(|o| o.id).collect();
+    assert_eq!(
+        order,
+        vec![
+            ObjectId::from_bytes([0xA5; 16]),
+            ObjectId::from_bytes([0xA4; 16]),
+            ObjectId::from_bytes([0xA1; 16]),
+            ObjectId::from_bytes([0xA2; 16]),
+            ObjectId::from_bytes([0xA3; 16]),
+        ],
+        "paint order (z-index, stable ties) survives the round trip"
+    );
+
+    let decoded_group = decoded
+        .scene
+        .get(ObjectId::from_bytes([0xA3; 16]))
+        .expect("group survives");
+    match &decoded_group.kind {
+        ObjectKind::Group { children } => {
+            assert_eq!(
+                children,
+                &vec![
+                    ObjectId::from_bytes([0xA1; 16]),
+                    ObjectId::from_bytes([0xA2; 16])
+                ]
+            );
+        }
+        other => panic!("expected a group, got {other:?}"),
+    }
+    assert_eq!(decoded_group.transform, Affine::translation(5.0, 6.0));
+
+    let decoded_text = decoded
+        .scene
+        .get(ObjectId::from_bytes([0xA4; 16]))
+        .expect("text survives");
+    match &decoded_text.kind {
+        ObjectKind::Text { text } => {
+            assert_eq!(text.font_family, "Inter");
+            assert_eq!(text.align, TextAlign::Right);
         }
         other => panic!("expected a text object, got {other:?}"),
     }
