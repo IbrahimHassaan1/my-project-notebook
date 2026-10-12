@@ -53,7 +53,7 @@ exception (wasm entropy glue); extreme coordinates
 golden fixtures
 
 **Scale/Scope**: 10,000+ visible objects per page; notebooks → sections →
-pages-as-viewports; 8 workspace crates; SVG import/export subset contract
+pages-as-viewports; 9 workspace crates; SVG import/export subset contract
 (`contracts/svg-subset.md`)
 
 ## Constitution Check
@@ -88,10 +88,11 @@ specs/001-infinite-drawing-notebook/
 ```text
 crates/
 ├── geometry/    # f64 primitives: Path, Affine, Rect, Rgba8, seeded RNG, FloatPath storage
-├── core/        # VectorObject, Scene, Style, Notebook/Page, Viewport, testkit generators
+├── core/        # VectorObject, Scene, Style, Notebook/Page, Viewport, TextSpec, testkit generators
 ├── storage/     # INKF codec + NotebookStore (atomic IO, crash recovery, golden tests)
 ├── state/       # Undo/redo framework + change model
 ├── rendering/   # FrameRenderer (cull → tessellate → batch → RenderPlan), FrameStats, wgpu backend (feature-gated)
+├── tools/       # Interactive tool layer: stroke input, pen, shapes, snapping, node editing, booleans, mesh, typography
 ├── bench/       # ink-bench harness (pan/zoom/draw workload) + regression gate CLI
 ├── wasm/        # wasm32 C-ABI entry surface for the web shell
 └── acceptance/  # Cross-crate acceptance scenarios

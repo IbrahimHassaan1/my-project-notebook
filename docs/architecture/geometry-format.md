@@ -55,7 +55,8 @@ Strictness rules enforced by `split()` / `sniff()`:
 Corruptions that decoding rejects: NaN/±Inf floats (`NonFiniteValue`),
 varints longer than 10 bytes (`MalformedVarint`), over-long strings and
 counts past the per-record limits in `format::codec` (e.g. `MAX_OBJECTS`,
-`MAX_POINTS`, `MAX_MESH_VERTICES`), invalid UTF-8, and unknown enum tags.
+`MAX_POINTS`, `MAX_MESH_VERTICES`, `MAX_GROUP_CHILDREN`), invalid UTF-8,
+and unknown enum tags.
 
 ## Page payload (kind 2)
 
@@ -75,8 +76,9 @@ positive, every object validates, ids are unique (`Scene::validate`).
 
 ```text
 object id         uuid
-kind              0 = path | 1 = group
+kind              0 = path | 1 = group | 2 = text
                     group: varint child count, then child uuids
+                    text: text record (below)
 path              varint verb count, verb tags, varint point count, points
 transform         affine
 style             see below
@@ -87,6 +89,21 @@ name              0 = none | 1 + string
 Verb tags: `0 move_to, 1 line_to, 2 quad_to, 3 cubic_to, 4 close`.
 Points are `vec2`s; the verb stream is not re-validated structurally beyond
 bounds — model validation runs after decoding.
+
+Text record (kind 2; E4-T7):
+
+```text
+text              string (content, multi-line via \n)
+font_family       string (family chain, stored verbatim for export fallback)
+font_size         f64 (em size)
+line_height       f64 (multiple of the font size)
+letter_spacing    f64 (extra advance per character)
+align             u8 (0 left, 1 center, 2 right)
+```
+
+A text object stores both the editable spec and its outline `path`
+(possibly empty until layout or convert-to-outlines runs); both round-trip
+exactly.
 
 ## Style stack
 
@@ -132,6 +149,10 @@ page ids          varint count; each uuid (unique, no duplicates)
 ## Versioning and migration
 
 - `CURRENT_VERSION = 1`; v1 is the baseline, so `migrate` has no arms yet.
+- Additive kind tags stay inside v1: documents that never use them encode
+  byte-identically (pinned by the golden fingerprints), and older readers
+  reject only the documents that do, with `UnknownTag` instead of
+  misreading them (text = kind tag 2, E4-T7).
 - When the layout changes: bump `CURRENT_VERSION`, add a
   `n => migrate_n_to_n_plus_1` arm that is a pure byte-to-byte transform,
   and regenerate the golden fingerprints in
@@ -148,4 +169,8 @@ page ids          varint count; each uuid (unique, no duplicates)
 - 10k-object read/write timing: `tests/perf_smoke.rs` (debug budget) and
   the `ink-bench` harness (release budgets, E2-T7);
 - format stability: golden `(length, CRC-32)` pins for one handcrafted
-  page and notebook fixture.
+  page and notebook fixture;
+- kind coverage (E4-T1/E4-T7): mixed kinds with groups, z-index ties and
+  paint order (`mixed_kinds_groups_and_z_order_round_trip`) and text
+  metrics/alignment (`text_objects_round_trip_with_metrics_and_alignment`)
+  in `tests/round_trip.rs`.
