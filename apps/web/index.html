@@ -100,6 +100,20 @@
       <input id="pen-size" type="range" min="1" max="8" step="0.5" value="2.5" />
       <output id="pen-size-out">2.5 mm</output>
     </div>
+    <div class="color-meta">
+      <span class="color-preview" id="color-preview"></span>
+      <div class="color-meta-text">
+        <button class="hex-readout" id="hex-readout" type="button" title="Copy hex">#1A62B4</button>
+        <div class="comp-wrap">
+          <span>Complementary</span>
+          <button class="comp-swatch" id="comp-swatch" type="button" title="Pick complementary color"></button>
+        </div>
+      </div>
+    </div>
+    <div class="history-wrap" id="history-wrap" hidden>
+      <span class="history-label">Color history</span>
+      <div class="history-row" id="color-history"></div>
+    </div>
     <div class="wheel-box">
       <canvas id="color-wheel" width="168" height="168" aria-label="Color wheel"></canvas>
     </div>

@@ -50,6 +50,11 @@
   const pressureInput = $("pressure");
   const wheelCanvas = $("color-wheel");
   const wheelCtx = wheelCanvas.getContext("2d");
+  const colorPreview = $("color-preview");
+  const hexReadout = $("hex-readout");
+  const compSwatch = $("comp-swatch");
+  const historyWrap = $("history-wrap");
+  const historyRow = $("color-history");
 
   // ---- State.
   let wasm = null;
@@ -334,6 +339,7 @@
   // ---- Chrome (title, subtitle, toolbar, color dot).
   function refreshChrome() {
     colorDot.style.setProperty("--dot", activeColor());
+    updateColorMeta();
     if (!ready || !inited) return;
     const count = wasm.ink_demo_page_count();
     const active = wasm.ink_demo_active_page();
@@ -366,25 +372,19 @@
   }
 
   for (const element of document.querySelectorAll(".swatch[data-color]")) {
-    element.addEventListener("click", () => {
-      pen.mode = "pen";
-      pen.swatch = element.dataset.color;
-      chipPen.classList.add("active");
-      chipHighlight.classList.remove("active");
-      markSwatches(pen.swatch);
-      syncWheelToColor();
-      applyPen();
-    });
+    element.addEventListener("click", () => pickColor(element.dataset.color));
   }
 
   // ---- Color wheel: hue ring around an exact saturation/value square,
   // drawn on a small 2D canvas and driven by pointer events (mouse + touch).
-  const WHEEL_SIZE = 168; // CSS box, square
-  const WHEEL_RING_OUT = 80; // hue ring outer radius
-  const WHEEL_RING_IN = 52;  // hue ring inner radius
-  let wheelHue = 210;        // default blue (#1A62B4 ≈ 212°)
+  const WHEEL_SIZE = 168;     // CSS box, square
+  const WHEEL_RING_OUT = 80;  // hue ring outer radius
+  const WHEEL_RING_IN = 56;   // hue ring inner radius (thick ring)
+  const WHEEL_DIAMOND_R = 52; // SV diamond corner radius
+  let wheelHue = 210;         // default blue (#1A62B4 ≈ 212°)
   let wheelSat = 0.86;
   let wheelVal = 0.71;
+  let wheelUsed = false;
 
   function clamp01(value) {
     return Math.min(1, Math.max(0, value));
@@ -434,13 +434,6 @@
     return `#${hex(r)}${hex(g)}${hex(b)}`.toUpperCase();
   }
 
-  // SV square inset inside the ring hole, a couple px clear of the ring.
-  function wheelSquare() {
-    const half = WHEEL_RING_IN - 4;
-    const c = WHEEL_SIZE / 2;
-    return { x: c - half, y: c - half, size: half * 2 };
-  }
-
   function drawWheel() {
     const scale = Math.min(2, window.devicePixelRatio || 1);
     const backing = WHEEL_SIZE * scale;
@@ -453,6 +446,12 @@
     ctx.clearRect(0, 0, WHEEL_SIZE, WHEEL_SIZE);
     const c = WHEEL_SIZE / 2;
 
+    // Dark disc behind the diamond, like the reference picker.
+    ctx.beginPath();
+    ctx.arc(c, c, WHEEL_RING_IN - 2, 0, Math.PI * 2);
+    ctx.fillStyle = "#101114";
+    ctx.fill();
+
     // Hue ring: one short arc per degree — smooth wheel without gradients.
     ctx.lineWidth = WHEEL_RING_OUT - WHEEL_RING_IN;
     for (let hue = 0; hue < 360; hue += 1) {
@@ -462,15 +461,20 @@
       ctx.stroke();
     }
 
-    // Saturation/value square, exact HSV per pixel.
-    const square = wheelSquare();
-    const image = ctx.createImageData(square.size, square.size);
-    for (let y = 0; y < square.size; y += 1) {
-      const v = 1 - y / (square.size - 1);
-      for (let x = 0; x < square.size; x += 1) {
-        const s = x / (square.size - 1);
-        const { r, g, b } = hsvToRgb(wheelHue, s, v);
-        const offset = (y * square.size + x) * 4;
+    // SV diamond: the exact HSV square rotated 45° — right corner is the
+    // vivid hue, top white, bottom black. Pixels outside stay transparent
+    // so the dark disc shows through.
+    const box = WHEEL_DIAMOND_R * 2;
+    const image = ctx.createImageData(box, box);
+    for (let py = 0; py < box; py += 1) {
+      const dy = py - WHEEL_DIAMOND_R + 0.5;
+      for (let px = 0; px < box; px += 1) {
+        const dx = px - WHEEL_DIAMOND_R + 0.5;
+        const offset = (py * box + px) * 4;
+        if (Math.abs(dx) + Math.abs(dy) > WHEEL_DIAMOND_R) continue;
+        const u = (dx / WHEEL_DIAMOND_R + 1) / 2;
+        const w = (dy / WHEEL_DIAMOND_R + 1) / 2;
+        const { r, g, b } = hsvToRgb(wheelHue, clamp01(u + w - 0.5), clamp01(u - w + 0.5));
         image.data[offset] = r;
         image.data[offset + 1] = g;
         image.data[offset + 2] = b;
@@ -478,32 +482,37 @@
       }
     }
     const stage = document.createElement("canvas");
-    stage.width = square.size;
-    stage.height = square.size;
+    stage.width = box;
+    stage.height = box;
     stage.getContext("2d").putImageData(image, 0, 0);
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(stage, square.x, square.y, square.size, square.size);
-    ctx.strokeStyle = "rgba(23, 24, 28, .14)";
-    ctx.lineWidth = 1;
-    ctx.strokeRect(square.x + 0.5, square.y + 0.5, square.size - 1, square.size - 1);
+    ctx.drawImage(stage, c - WHEEL_DIAMOND_R, c - WHEEL_DIAMOND_R, box, box);
 
-    // Markers: ring notch at the hue, dot at the saturation/value point.
+    // Markers: hue marker on the ring, filled with the pure hue; SV marker
+    // on the diamond, filled with the current color. Both white-ringed.
     const ringR = (WHEEL_RING_IN + WHEEL_RING_OUT) / 2;
     const hueRad = (wheelHue * Math.PI) / 180;
     ctx.beginPath();
-    ctx.arc(c + ringR * Math.cos(hueRad), c + ringR * Math.sin(hueRad), 5, 0, Math.PI * 2);
-    ctx.fillStyle = "#FFFFFF";
+    ctx.arc(c + ringR * Math.cos(hueRad), c + ringR * Math.sin(hueRad), 7, 0, Math.PI * 2);
+    ctx.fillStyle = `hsl(${wheelHue}, 100%, 50%)`;
     ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = "rgba(23, 24, 28, .75)";
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = "#FFFFFF";
+    ctx.stroke();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "rgba(23, 24, 28, .35)";
     ctx.stroke();
 
-    const px = square.x + wheelSat * square.size;
-    const py = square.y + (1 - wheelVal) * square.size;
+    const u = (wheelSat + wheelVal) / 2;
+    const w = (1 - wheelVal + wheelSat) / 2;
     ctx.beginPath();
-    ctx.arc(px, py, 5, 0, Math.PI * 2);
-    ctx.fillStyle = "#FFFFFF";
+    ctx.arc(c + (2 * u - 1) * WHEEL_DIAMOND_R, c + (2 * w - 1) * WHEEL_DIAMOND_R, 6, 0, Math.PI * 2);
+    ctx.fillStyle = pen.swatch;
     ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = "#FFFFFF";
+    ctx.stroke();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "rgba(23, 24, 28, .35)";
     ctx.stroke();
   }
 
@@ -530,21 +539,21 @@
     const x = event.clientX - rect.left;
     const y = event.clientY - rect.top;
     const c = WHEEL_SIZE / 2;
-    const dist = Math.hypot(x - c, y - c);
+    const dx = x - c;
+    const dy = y - c;
+    const dist = Math.hypot(dx, dy);
     if (dist >= WHEEL_RING_IN && dist <= WHEEL_RING_OUT + 6) {
-      wheelHue = (Math.atan2(y - c, x - c) * 180) / Math.PI;
+      wheelHue = (Math.atan2(dy, dx) * 180) / Math.PI;
       if (wheelHue < 0) wheelHue += 360;
+      wheelUsed = true;
       return true;
     }
-    const square = wheelSquare();
-    if (
-      x >= square.x &&
-      x <= square.x + square.size &&
-      y >= square.y &&
-      y <= square.y + square.size
-    ) {
-      wheelSat = clamp01((x - square.x) / square.size);
-      wheelVal = 1 - clamp01((y - square.y) / square.size);
+    if (Math.abs(dx) + Math.abs(dy) <= WHEEL_DIAMOND_R + 3) {
+      const u = clamp01((dx / WHEEL_DIAMOND_R + 1) / 2);
+      const w = clamp01((dy / WHEEL_DIAMOND_R + 1) / 2);
+      wheelSat = clamp01(u + w - 0.5);
+      wheelVal = clamp01(u - w + 0.5);
+      wheelUsed = true;
       return true;
     }
     return false;
@@ -559,9 +568,96 @@
   wheelCanvas.addEventListener("pointermove", (event) => {
     if (wheelDragging && wheelPick(event)) wheelApply();
   });
-  const endWheelDrag = () => { wheelDragging = false; };
+  const endWheelDrag = () => {
+    if (!wheelDragging) return;
+    wheelDragging = false;
+    if (wheelUsed) {
+      wheelUsed = false;
+      pushHistory(pen.swatch);
+    }
+  };
   wheelCanvas.addEventListener("pointerup", endWheelDrag);
   wheelCanvas.addEventListener("pointercancel", endWheelDrag);
+
+  // ---- Color readouts and history: current-color preview, copyable hex,
+  // complementary swatch, and a localStorage-backed color history strip.
+  const HISTORY_KEY = "inkfinity.colorHistory";
+  const HISTORY_MAX = 8;
+
+  function updateColorMeta() {
+    const upper = pen.swatch.toUpperCase();
+    colorPreview.style.background = upper;
+    hexReadout.textContent = upper;
+    const hsv = rgbToHsv(hexToRgb(pen.swatch));
+    const comp = hsvToHex((hsv.h + 180) % 360, hsv.s, hsv.v);
+    compSwatch.style.background = comp;
+    compSwatch.dataset.color = comp;
+  }
+
+  function pickColor(color) {
+    pen.mode = "pen";
+    pen.swatch = color;
+    chipPen.classList.add("active");
+    chipHighlight.classList.remove("active");
+    markSwatches(pen.swatch);
+    syncWheelToColor();
+    applyPen();
+    pushHistory(pen.swatch);
+  }
+
+  function loadHistory() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(HISTORY_KEY));
+      return Array.isArray(parsed) ? parsed.filter((c) => typeof c === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveHistory(colors) {
+    try {
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(colors));
+    } catch {
+      // Storage can be unavailable (private mode); history is optional.
+    }
+  }
+
+  function pushHistory(color) {
+    const upper = color.toUpperCase();
+    const colors = loadHistory().filter((c) => c.toUpperCase() !== upper);
+    colors.unshift(upper);
+    saveHistory(colors.slice(0, HISTORY_MAX));
+    renderHistory();
+  }
+
+  function renderHistory() {
+    const colors = loadHistory();
+    historyWrap.hidden = colors.length === 0;
+    historyRow.replaceChildren();
+    for (const color of colors) {
+      const button = document.createElement("button");
+      button.className = "history-swatch";
+      button.style.background = color;
+      button.dataset.color = color;
+      button.setAttribute("aria-label", `Use color ${color}`);
+      button.addEventListener("click", () => pickColor(color));
+      historyRow.appendChild(button);
+    }
+  }
+
+  hexReadout.addEventListener("click", async () => {
+    const upper = pen.swatch.toUpperCase();
+    try {
+      await navigator.clipboard.writeText(upper);
+      toast("Hex copied");
+    } catch {
+      toast(upper);
+    }
+  });
+
+  compSwatch.addEventListener("click", () => {
+    if (compSwatch.dataset.color) pickColor(compSwatch.dataset.color);
+  });
 
   chipPen.addEventListener("click", () => {
     pen.mode = "pen";
@@ -971,5 +1067,6 @@
   renderLibrary("");
   refreshChrome();
   syncWheelToColor();
+  renderHistory();
   showView("library");
 })();

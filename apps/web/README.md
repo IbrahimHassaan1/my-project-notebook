@@ -69,9 +69,12 @@ plain static server, hard-refresh with Ctrl+Shift+R if the page looks stale.)
   switches **Pen** / **Hand** (pan-only), Undo, Redo, and the color dot opens
   the pen sheet.
 - **Pen sheet** — Fountain Pen and Highlight colors, a thickness slider
-  (0.5–8 mm), four quick swatches plus a custom color picker, and the
-  pressure-sensitivity toggle. Eraser and Scribble-to-Text are visible but
-  disabled (engine work tracked separately).
+  (0.5–8 mm), and a color wheel (hue ring around a saturation/value
+  diamond) with a current-color preview, copyable hex readout,
+  complementary swatch, and a persistent color history strip. Four quick
+  swatches stay as presets; the pressure-sensitivity toggle sits below.
+  Eraser and Scribble-to-Text are visible but disabled (engine work
+  tracked separately).
 - **Page manager** — the grid icon in the top bar. Thumbnails come from the
   engine; tap to switch, `×` removes (the last page is protected), **Add
   page** appends a blank one.
