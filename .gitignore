@@ -28,5 +28,8 @@ tmp_epics.txt
 # Web shell tooling (added when the web shell lands)
 node_modules/
 
+# Web demo build artifact (rebuild via apps/web/README.md)
+apps/web/*.wasm
+
 # Local test artifacts
 *.ink.tmp

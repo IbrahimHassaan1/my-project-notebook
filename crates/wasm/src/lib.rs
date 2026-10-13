@@ -2,10 +2,13 @@
 //!
 //! The crate exposes a C-ABI surface for the web shell and deliberately avoids
 //! `wasm-bindgen`, so the module can be instantiated like any other `.wasm`
-//! library. The document and rendering entry points land with the web-shell
-//! milestone; for now the crate carries the one piece of platform glue the
+//! library. [`demo`] carries the document and rendering entry points the
+//! tablet shell (`apps/web`) drives — page, tools, history and frame planning
+//! over flat buffers; this module adds the one piece of platform glue the
 //! core needs to compile and run on `wasm32-unknown-unknown`: entropy for
 //! UUID generation.
+
+pub mod demo;
 
 /// Entropy source for `wasm32-unknown-unknown`, wired through `getrandom`'s
 /// custom backend (selected for this target in `.cargo/config.toml`).

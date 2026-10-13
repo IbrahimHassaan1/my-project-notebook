@@ -18,6 +18,8 @@ ink-geometry = { path = "../geometry" }
 ink-core = { path = "../core" }
 ink-storage = { path = "../storage" }
 ink-rendering = { path = "../rendering" }
+ink-state = { path = "../state" }
+ink-tools = { path = "../tools" }
 
 # Entropy for UUID generation on wasm32-unknown-unknown: getrandom's custom
 # backend (see `.cargo/config.toml` and `src/lib.rs`).
