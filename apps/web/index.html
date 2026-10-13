@@ -100,14 +100,14 @@
       <input id="pen-size" type="range" min="1" max="8" step="0.5" value="2.5" />
       <output id="pen-size-out">2.5 mm</output>
     </div>
+    <div class="wheel-box">
+      <canvas id="color-wheel" width="168" height="168" aria-label="Color wheel"></canvas>
+    </div>
     <div class="swatch-row" id="swatches">
       <button class="swatch" data-color="#17181C" style="--c:#17181C" aria-label="Black"></button>
       <button class="swatch active" data-color="#1A62B4" style="--c:#1A62B4" aria-label="Blue"></button>
       <button class="swatch" data-color="#B82E1A" style="--c:#B82E1A" aria-label="Red"></button>
       <button class="swatch" data-color="#1E6E3C" style="--c:#1E6E3C" aria-label="Green"></button>
-      <label class="swatch rainbow" aria-label="Custom color">
-        <input id="pen-custom" type="color" value="#1A62B4" />
-      </label>
     </div>
     <label class="toggle-row">
       <span>Pressure Sensitivity</span>

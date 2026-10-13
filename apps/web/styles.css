@@ -176,6 +176,8 @@ svg { display: block; }
   box-shadow: 0 -14px 40px rgba(23, 24, 28, .18);
   transform: translateY(108%); transition: transform .24s ease;
   visibility: hidden;
+  max-height: calc(100% - 96px);
+  overflow-y: auto;
 }
 #pen-sheet.open { transform: none; visibility: visible; }
 .sheet-handle {
@@ -203,11 +205,14 @@ svg { display: block; }
   position: relative; display: block; padding: 0;
 }
 .swatch.active { box-shadow: inset 0 0 0 2px #FFFFFF, 0 0 0 2.5px var(--accent); }
-.swatch.rainbow {
-  background: conic-gradient(#E85D5D, #E8B84B, #4BAE6B, #4B8FE8, #9B5DE8, #E85D9E, #E85D5D);
-  overflow: hidden;
+.wheel-box {
+  display: flex; justify-content: center;
+  padding: 2px 0 14px;
 }
-.swatch.rainbow input { position: absolute; inset: 0; opacity: 0; cursor: pointer; border: 0; padding: 0; }
+#color-wheel {
+  width: 168px; height: 168px; display: block;
+  touch-action: none; cursor: crosshair;
+}
 
 .toggle-row {
   display: flex; align-items: center; justify-content: space-between;

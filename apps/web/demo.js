@@ -47,8 +47,9 @@
   const sizeOut = $("pen-size-out");
   const chipPen = $("chip-pen");
   const chipHighlight = $("chip-highlight");
-  const customInput = $("pen-custom");
   const pressureInput = $("pressure");
+  const wheelCanvas = $("color-wheel");
+  const wheelCtx = wheelCanvas.getContext("2d");
 
   // ---- State.
   let wasm = null;
@@ -358,11 +359,10 @@
     refreshChrome();
   }
 
-  function markSwatches(selected, custom) {
+  function markSwatches(selected) {
     for (const element of document.querySelectorAll(".swatch[data-color]")) {
-      element.classList.toggle("active", !custom && element.dataset.color.toUpperCase() === selected.toUpperCase());
+      element.classList.toggle("active", element.dataset.color.toUpperCase() === selected.toUpperCase());
     }
-    document.querySelector(".swatch.rainbow").classList.toggle("active", custom);
   }
 
   for (const element of document.querySelectorAll(".swatch[data-color]")) {
@@ -371,18 +371,197 @@
       pen.swatch = element.dataset.color;
       chipPen.classList.add("active");
       chipHighlight.classList.remove("active");
-      markSwatches(pen.swatch, false);
+      markSwatches(pen.swatch);
+      syncWheelToColor();
       applyPen();
     });
   }
-  customInput.addEventListener("input", () => {
+
+  // ---- Color wheel: hue ring around an exact saturation/value square,
+  // drawn on a small 2D canvas and driven by pointer events (mouse + touch).
+  const WHEEL_SIZE = 168; // CSS box, square
+  const WHEEL_RING_OUT = 80; // hue ring outer radius
+  const WHEEL_RING_IN = 52;  // hue ring inner radius
+  let wheelHue = 210;        // default blue (#1A62B4 ≈ 212°)
+  let wheelSat = 0.86;
+  let wheelVal = 0.71;
+
+  function clamp01(value) {
+    return Math.min(1, Math.max(0, value));
+  }
+
+  function rgbToHsv({ r, g, b }) {
+    r /= 255;
+    g /= 255;
+    b /= 255;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const d = max - min;
+    let h = 0;
+    if (d > 0) {
+      if (max === r) h = ((g - b) / d) % 6;
+      else if (max === g) h = (b - r) / d + 2;
+      else h = (r - g) / d + 4;
+      h *= 60;
+      if (h < 0) h += 360;
+    }
+    return { h, s: max === 0 ? 0 : d / max, v: max };
+  }
+
+  function hsvToRgb(h, s, v) {
+    const c = v * s;
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+    const m = v - c;
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    if (h < 60) [r, g, b] = [c, x, 0];
+    else if (h < 120) [r, g, b] = [x, c, 0];
+    else if (h < 180) [r, g, b] = [0, c, x];
+    else if (h < 240) [r, g, b] = [0, x, c];
+    else if (h < 300) [r, g, b] = [x, 0, c];
+    else [r, g, b] = [c, 0, x];
+    return {
+      r: Math.round((r + m) * 255),
+      g: Math.round((g + m) * 255),
+      b: Math.round((b + m) * 255),
+    };
+  }
+
+  function hsvToHex(h, s, v) {
+    const { r, g, b } = hsvToRgb(h, s, v);
+    const hex = (n) => n.toString(16).padStart(2, "0");
+    return `#${hex(r)}${hex(g)}${hex(b)}`.toUpperCase();
+  }
+
+  // SV square inset inside the ring hole, a couple px clear of the ring.
+  function wheelSquare() {
+    const half = WHEEL_RING_IN - 4;
+    const c = WHEEL_SIZE / 2;
+    return { x: c - half, y: c - half, size: half * 2 };
+  }
+
+  function drawWheel() {
+    const scale = Math.min(2, window.devicePixelRatio || 1);
+    const backing = WHEEL_SIZE * scale;
+    if (wheelCanvas.width !== backing) {
+      wheelCanvas.width = backing;
+      wheelCanvas.height = backing;
+    }
+    const ctx = wheelCtx;
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.clearRect(0, 0, WHEEL_SIZE, WHEEL_SIZE);
+    const c = WHEEL_SIZE / 2;
+
+    // Hue ring: one short arc per degree — smooth wheel without gradients.
+    ctx.lineWidth = WHEEL_RING_OUT - WHEEL_RING_IN;
+    for (let hue = 0; hue < 360; hue += 1) {
+      ctx.beginPath();
+      ctx.strokeStyle = `hsl(${hue}, 100%, 50%)`;
+      ctx.arc(c, c, (WHEEL_RING_IN + WHEEL_RING_OUT) / 2, (hue - 0.75) * Math.PI / 180, (hue + 1.5) * Math.PI / 180);
+      ctx.stroke();
+    }
+
+    // Saturation/value square, exact HSV per pixel.
+    const square = wheelSquare();
+    const image = ctx.createImageData(square.size, square.size);
+    for (let y = 0; y < square.size; y += 1) {
+      const v = 1 - y / (square.size - 1);
+      for (let x = 0; x < square.size; x += 1) {
+        const s = x / (square.size - 1);
+        const { r, g, b } = hsvToRgb(wheelHue, s, v);
+        const offset = (y * square.size + x) * 4;
+        image.data[offset] = r;
+        image.data[offset + 1] = g;
+        image.data[offset + 2] = b;
+        image.data[offset + 3] = 255;
+      }
+    }
+    const stage = document.createElement("canvas");
+    stage.width = square.size;
+    stage.height = square.size;
+    stage.getContext("2d").putImageData(image, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(stage, square.x, square.y, square.size, square.size);
+    ctx.strokeStyle = "rgba(23, 24, 28, .14)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(square.x + 0.5, square.y + 0.5, square.size - 1, square.size - 1);
+
+    // Markers: ring notch at the hue, dot at the saturation/value point.
+    const ringR = (WHEEL_RING_IN + WHEEL_RING_OUT) / 2;
+    const hueRad = (wheelHue * Math.PI) / 180;
+    ctx.beginPath();
+    ctx.arc(c + ringR * Math.cos(hueRad), c + ringR * Math.sin(hueRad), 5, 0, Math.PI * 2);
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "rgba(23, 24, 28, .75)";
+    ctx.stroke();
+
+    const px = square.x + wheelSat * square.size;
+    const py = square.y + (1 - wheelVal) * square.size;
+    ctx.beginPath();
+    ctx.arc(px, py, 5, 0, Math.PI * 2);
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  function wheelApply() {
     pen.mode = "pen";
-    pen.swatch = customInput.value;
     chipPen.classList.add("active");
     chipHighlight.classList.remove("active");
-    markSwatches(pen.swatch, true);
+    pen.swatch = hsvToHex(wheelHue, wheelSat, wheelVal);
+    markSwatches(pen.swatch);
     applyPen();
+    drawWheel();
+  }
+
+  function syncWheelToColor() {
+    const hsv = rgbToHsv(hexToRgb(pen.swatch));
+    wheelHue = hsv.h;
+    wheelSat = hsv.s;
+    wheelVal = hsv.v;
+    drawWheel();
+  }
+
+  function wheelPick(event) {
+    const rect = wheelCanvas.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    const c = WHEEL_SIZE / 2;
+    const dist = Math.hypot(x - c, y - c);
+    if (dist >= WHEEL_RING_IN && dist <= WHEEL_RING_OUT + 6) {
+      wheelHue = (Math.atan2(y - c, x - c) * 180) / Math.PI;
+      if (wheelHue < 0) wheelHue += 360;
+      return true;
+    }
+    const square = wheelSquare();
+    if (
+      x >= square.x &&
+      x <= square.x + square.size &&
+      y >= square.y &&
+      y <= square.y + square.size
+    ) {
+      wheelSat = clamp01((x - square.x) / square.size);
+      wheelVal = 1 - clamp01((y - square.y) / square.size);
+      return true;
+    }
+    return false;
+  }
+
+  let wheelDragging = false;
+  wheelCanvas.addEventListener("pointerdown", (event) => {
+    wheelDragging = true;
+    wheelCanvas.setPointerCapture(event.pointerId);
+    if (wheelPick(event)) wheelApply();
   });
+  wheelCanvas.addEventListener("pointermove", (event) => {
+    if (wheelDragging && wheelPick(event)) wheelApply();
+  });
+  const endWheelDrag = () => { wheelDragging = false; };
+  wheelCanvas.addEventListener("pointerup", endWheelDrag);
+  wheelCanvas.addEventListener("pointercancel", endWheelDrag);
 
   chipPen.addEventListener("click", () => {
     pen.mode = "pen";
@@ -791,5 +970,6 @@
   sizeCanvases();
   renderLibrary("");
   refreshChrome();
+  syncWheelToColor();
   showView("library");
 })();
