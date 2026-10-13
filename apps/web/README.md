@@ -42,7 +42,7 @@ Copy-Item target/wasm32-unknown-unknown/release/ink_wasm.wasm apps/web/demo.wasm
 ## Serve to the tablet (same Wi-Fi)
 
 ```powershell
-python -m http.server 8090 --bind 0.0.0.0 --directory apps/web
+python apps\web\serve.py 8090
 # list LAN candidates:
 Get-NetIPAddress -AddressFamily IPv4 |
   Where-Object { $_.PrefixOrigin -ne 'WellKnown' } | Select-Object InterfaceAlias, IPAddress
@@ -51,6 +51,10 @@ Get-NetIPAddress -AddressFamily IPv4 |
 Open `http://<PC-LAN-IP>:8090` on the tablet. If it cannot connect, allow
 Python through the Windows Defender Firewall (private networks) or add an
 inbound rule for the port.
+
+`serve.py` sends `Cache-Control: no-store`, so reloads always pick up a
+rebuilt `demo.js` / `demo.wasm` instead of replaying a cached copy. (With a
+plain static server, hard-refresh with Ctrl+Shift+R if the page looks stale.)
 
 ## Using the demo
 
