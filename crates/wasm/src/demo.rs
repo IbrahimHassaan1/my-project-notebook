@@ -1,15 +1,18 @@
 //! Tablet/web demo session over the real engine (driven by `apps/web`).
 //!
-//! One [`Demo`] owns a [`Page`], a [`History`], the frame planner and the
-//! flat buffers the shell reads: a triangle soup in surface pixels with
-//! straight RGBA vertex colors (ready for WebGL) and a screen-space stroke
-//! sample staging buffer. Everything the shell does with the canvas — draw,
-//! pan, zoom, undo, export — goes through the engine crates untouched.
+//! One [`Demo`] owns a stack of [`Page`]s (each with its own [`History`]),
+//! the frame planner and the flat buffers the shell reads: a triangle soup
+//! in surface pixels with straight RGBA vertex colors (ready for WebGL), a
+//! screen-space stroke sample staging buffer, and a thumbnail buffer for
+//! the page manager. Everything the shell does with the canvas — draw, pan,
+//! zoom, undo, export, page management — goes through the engine crates
+//! untouched.
 //!
 //! The C-ABI entry points (`ink_demo_*`) are intentionally dumb: scalars in,
 //! flat buffers out, no pointers passed in from JavaScript. Hosts embed the
 //! module, provide `ink_host_entropy_fill` (see the crate docs) and call
-//! [`ink_demo_init`] once before anything else.
+//! [`ink_demo_init`] (showcase) or [`ink_demo_init_blank`] once before
+//! anything else.
 
 use std::cell::RefCell;
 
@@ -18,7 +21,7 @@ use ink_core::{
     Stroke as StyleStroke, Style, TextAlign, TextSpec, VectorObject, Viewport,
 };
 use ink_geometry::{Affine, PathOp, Rect, Rgba8, Vec2};
-use ink_rendering::{FrameRenderer, SurfaceSize};
+use ink_rendering::{FrameRenderer, RenderPlan, SurfaceSize};
 use ink_state::{Change, History, HistoryLimits, Transaction};
 use ink_storage::encode_page;
 use ink_tools::{
@@ -32,21 +35,58 @@ pub const MAX_STROKE_SAMPLES: usize = 4096;
 /// Floats per staged sample: `x`, `y` (surface pixels), `pressure`.
 const FLOATS_PER_SAMPLE: usize = 3;
 
-/// Ink color for pointer-drawn strokes and dots.
+/// Pen width (world units) used until the shell calls [`Demo::set_pen`].
+const DEFAULT_PEN_WIDTH: f64 = 2.5;
+
+/// Ink color used until the shell calls [`Demo::set_pen`].
 fn stroke_ink() -> Rgba8 {
     Rgba8::new(30, 32, 48, 255)
 }
 
-/// One demo session: document, history, camera and the shell-facing buffers.
-pub struct Demo {
+/// Clamps a shell-provided channel value into `0..=255`.
+fn clamp_u8(value: u32) -> u8 {
+    u8::try_from(value.min(255)).unwrap_or(255)
+}
+
+/// A blank page titled `Page {number}` owned by `notebook`.
+fn blank_page_in(notebook: NotebookId, number: usize) -> Page {
+    Page::new(notebook, format!("Page {number}"))
+}
+
+/// One page of the session: the page document plus its private undo
+/// history, so switching pages never mixes undo stacks.
+struct PageSlot {
     page: Page,
     history: History,
+}
+
+impl PageSlot {
+    fn new(page: Page) -> Self {
+        Self {
+            page,
+            history: History::new(HistoryLimits::default()),
+        }
+    }
+}
+
+/// One demo session: pages, pen settings, camera and the shell-facing
+/// buffers.
+pub struct Demo {
+    /// Pages in order; `active` always indexes a valid slot.
+    pages: Vec<PageSlot>,
+    active: usize,
     renderer: FrameRenderer,
     surface: SurfaceSize,
+    /// Current pointer-drawn stroke color and width (world units).
+    pen_color: Rgba8,
+    pen_width: f64,
     /// Packed frame: `[vertex_count][triangle_count]`, then six `f32` per
     /// vertex (`x, y, r, g, b, a`). A `Vec<u32>` so the buffer is 4-aligned
     /// for `Float32Array` views on the JavaScript side.
     frame: Vec<u32>,
+    /// Thumbnail frame, same packing as `frame`, refreshed by
+    /// [`Demo::thumb`] for whichever page the page manager asks about.
+    thumb: Vec<u32>,
     /// Stroke sample staging: `x, y, pressure` (`f64`) per sample.
     samples: Vec<f64>,
     /// Packed export: `[byte_len u32][encoded page]`, refreshed per call.
@@ -54,21 +94,44 @@ pub struct Demo {
 }
 
 impl Demo {
-    /// Creates a session with the showcase document on a `width`×`height`
+    /// Creates a session with the showcase page on a `width`×`height`
     /// surface (pixels).
     #[must_use]
     pub fn new(width: f64, height: f64) -> Self {
+        ensure_host_clock();
+        Self::with_pages(vec![showcase_page()], width, height)
+    }
+
+    /// Creates a session with one blank page (the "New Notebook" flow).
+    #[must_use]
+    pub fn new_blank(width: f64, height: f64) -> Self {
+        ensure_host_clock();
+        Self::with_pages(vec![blank_page_in(NotebookId::new(), 1)], width, height)
+    }
+
+    fn with_pages(pages: Vec<Page>, width: f64, height: f64) -> Self {
         let mut demo = Self {
-            page: showcase_page(),
-            history: History::new(HistoryLimits::default()),
+            pages: pages.into_iter().map(PageSlot::new).collect(),
+            active: 0,
             renderer: FrameRenderer::default(),
             surface: SurfaceSize::new(width.max(1.0), height.max(1.0)),
+            pen_color: stroke_ink(),
+            pen_width: DEFAULT_PEN_WIDTH,
             frame: Vec::new(),
+            thumb: Vec::new(),
             samples: vec![0.0; MAX_STROKE_SAMPLES * FLOATS_PER_SAMPLE],
             export: Vec::new(),
         };
         demo.rebuild_frame();
         demo
+    }
+
+    fn slot(&self) -> &PageSlot {
+        &self.pages[self.active]
+    }
+
+    fn slot_mut(&mut self) -> &mut PageSlot {
+        &mut self.pages[self.active]
     }
 
     /// Resizes the render surface (orientation changes, window resizes).
@@ -91,10 +154,32 @@ impl Demo {
         self.samples.as_ptr() as usize
     }
 
+    /// Sets the pointer-drawn stroke color (`0..=255` per channel, clamped)
+    /// and width in world units (clamped to `0.25..=64`; a non-finite width
+    /// keeps the default).
+    pub fn set_pen(&mut self, r: u32, g: u32, b: u32, a: u32, width: f64) {
+        self.pen_color = Rgba8::new(clamp_u8(r), clamp_u8(g), clamp_u8(b), clamp_u8(a));
+        self.pen_width = if width.is_finite() {
+            width.clamp(0.25, 64.0)
+        } else {
+            DEFAULT_PEN_WIDTH
+        };
+    }
+
+    /// Camera state of the active page: `(zoom, center_x, center_y)`. The
+    /// screen→world mapping is
+    /// `world = (screen - surface / 2) / zoom + center`.
+    #[must_use]
+    pub fn camera(&self) -> (f64, f64, f64) {
+        let viewport = self.slot().page.viewport;
+        (viewport.zoom, viewport.center.x, viewport.center.y)
+    }
+
     /// Runs `count` staged samples through the input pipeline
     /// (`begin`/`extend`/`finish`), inserts the result as one undoable
-    /// transaction and rebuilds the frame. Returns `false` when nothing was
-    /// captured or the stroke resolved to no geometry.
+    /// transaction on the active page and rebuilds the frame. Returns
+    /// `false` when nothing was captured or the stroke resolved to no
+    /// geometry.
     pub fn submit_stroke(&mut self, count: usize) -> bool {
         let count = count.min(MAX_STROKE_SAMPLES);
         if count == 0 {
@@ -108,27 +193,27 @@ impl Demo {
             builder.extend(0, StrokeSample::new(Vec2::new(x, y), pressure));
         }
         let surface = self.surface;
-        let Some(stroke) = builder.finish(&self.page.viewport, surface.width, surface.height)
-        else {
+        let viewport = self.slot().page.viewport;
+        let Some(stroke) = builder.finish(&viewport, surface.width, surface.height) else {
             return false;
         };
+        let color = self.pen_color;
+        let width = self.pen_width;
         let z = self.next_z();
         let (label, object) = if stroke.is_dot() {
             let (x, y, _) = self.sample(0);
-            let world =
-                self.page
-                    .viewport
-                    .screen_to_canvas(Vec2::new(x, y), surface.width, surface.height);
+            let world = viewport.screen_to_canvas(Vec2::new(x, y), surface.width, surface.height);
+            let radius = (width * 0.9).max(0.75);
             let mut dot =
-                VectorObject::new_path(ellipse_path(world, 2.5, 2.5)).with_name("Tap dot");
-            dot.style = Style::filled(stroke_ink());
+                VectorObject::new_path(ellipse_path(world, radius, radius)).with_name("Tap dot");
+            dot.style = Style::filled(color);
             dot.z_index = z;
             ("Tap dot", dot)
         } else {
             let style = Style {
                 strokes: vec![StyleStroke {
-                    paint: Paint::Solid(stroke_ink()),
-                    width: 3.0,
+                    paint: Paint::Solid(color),
+                    width,
                     cap: LineCap::Round,
                     join: LineJoin::Round,
                     miter_limit: 4.0,
@@ -143,26 +228,30 @@ impl Demo {
             ("Draw stroke", path)
         };
         let transaction = Transaction::of(label, vec![Change::InsertObject { object }]);
-        if self.history.record(&mut self.page, transaction).is_err() {
+        let recorded = {
+            let slot = self.slot_mut();
+            slot.history.record(&mut slot.page, transaction).is_ok()
+        };
+        if !recorded {
             return false;
         }
         self.rebuild_frame();
         true
     }
 
-    /// Pans the camera by a screen-space delta (one frame of a gesture).
-    /// Coalesces into the gesture's single undo step.
+    /// Pans the active page's camera by a screen-space delta (one frame of a
+    /// gesture). Coalesces into the gesture's single undo step.
     pub fn pan(&mut self, dx: f64, dy: f64) {
-        let mut to = self.page.viewport;
+        let mut to = self.slot().page.viewport;
         to.pan_by_screen_delta(dx, dy);
         to.renormalize();
         self.apply_viewport(to);
     }
 
-    /// Zooms by `factor` keeping the world point under the screen anchor
-    /// fixed. Coalesces into the gesture's single undo step.
+    /// Zooms the active page by `factor` keeping the world point under the
+    /// screen anchor fixed. Coalesces into the gesture's single undo step.
     pub fn zoom_at(&mut self, factor: f64, anchor_x: f64, anchor_y: f64) {
-        let mut to = self.page.viewport;
+        let mut to = self.slot().page.viewport;
         to.zoom_by_at(
             factor,
             Vec2::new(anchor_x, anchor_y),
@@ -173,70 +262,140 @@ impl Demo {
         self.apply_viewport(to);
     }
 
-    /// Resets the camera to the default view as its own undo step.
+    /// Resets the active page's camera to the default view as its own undo
+    /// step.
     pub fn reset_view(&mut self) {
-        self.history.seal_continuous();
+        self.slot_mut().history.seal_continuous();
         self.apply_viewport(Viewport::DEFAULT);
-        self.history.seal_continuous();
+        self.slot_mut().history.seal_continuous();
     }
 
     /// Ends the current continuous run (finger lifted off the pinch); the
     /// next gesture starts a fresh undo step.
     pub fn gesture_end(&mut self) {
-        self.history.seal_continuous();
+        self.slot_mut().history.seal_continuous();
     }
 
-    /// Undoes the most recent transaction; `true` when something changed.
+    /// Undoes the most recent transaction of the active page; `true` when
+    /// something changed.
     pub fn undo(&mut self) -> bool {
-        match self.history.undo(&mut self.page) {
-            Ok(Some(_)) => {
-                self.rebuild_frame();
-                true
-            }
-            _ => false,
+        let changed = {
+            let slot = self.slot_mut();
+            matches!(slot.history.undo(&mut slot.page), Ok(Some(_)))
+        };
+        if changed {
+            self.rebuild_frame();
         }
+        changed
     }
 
-    /// Redoes the most recently undone transaction.
+    /// Redoes the most recently undone transaction of the active page.
     pub fn redo(&mut self) -> bool {
-        match self.history.redo(&mut self.page) {
-            Ok(Some(_)) => {
-                self.rebuild_frame();
-                true
-            }
-            _ => false,
+        let changed = {
+            let slot = self.slot_mut();
+            matches!(slot.history.redo(&mut slot.page), Ok(Some(_)))
+        };
+        if changed {
+            self.rebuild_frame();
         }
+        changed
     }
 
-    /// Whether anything is undoable.
+    /// Whether anything is undoable on the active page.
     #[must_use]
     pub fn can_undo(&self) -> bool {
-        self.history.can_undo()
+        self.slot().history.can_undo()
     }
 
-    /// Whether anything is redoable.
+    /// Whether anything is redoable on the active page.
     #[must_use]
     pub fn can_redo(&self) -> bool {
-        self.history.can_redo()
+        self.slot().history.can_redo()
     }
 
-    /// Number of objects in the document.
+    /// Number of objects on the active page.
     #[must_use]
     pub fn object_count(&self) -> u32 {
-        u32::try_from(self.page.scene.objects().len()).unwrap_or(u32::MAX)
+        u32::try_from(self.slot().page.scene.objects().len()).unwrap_or(u32::MAX)
     }
 
-    /// Current zoom (pixels per world unit).
+    /// Current zoom of the active page (pixels per world unit).
     #[must_use]
     pub fn zoom_level(&self) -> f64 {
-        self.page.viewport.zoom
+        self.slot().page.viewport.zoom
     }
 
-    /// Encodes the page as one `.inkp` file into the export buffer and
-    /// returns its pointer: `[byte_len u32][bytes…]`. `0` on failure.
+    /// Number of pages in the session (always at least one).
+    #[must_use]
+    pub fn page_count(&self) -> u32 {
+        u32::try_from(self.pages.len()).unwrap_or(u32::MAX)
+    }
+
+    /// Index of the page shown on the canvas.
+    #[must_use]
+    pub fn active_page(&self) -> u32 {
+        u32::try_from(self.active).unwrap_or(0)
+    }
+
+    /// Appends a blank page to the open notebook and shows it. Returns the
+    /// new page count.
+    pub fn add_page(&mut self) -> u32 {
+        ensure_host_clock();
+        let notebook = self.slot().page.notebook_id;
+        let page = blank_page_in(notebook, self.pages.len() + 1);
+        self.pages.push(PageSlot::new(page));
+        self.active = self.pages.len() - 1;
+        self.rebuild_frame();
+        self.page_count()
+    }
+
+    /// Shows the page at `index`; `true` when the active page changed.
+    pub fn select_page(&mut self, index: usize) -> bool {
+        if index >= self.pages.len() || index == self.active {
+            return false;
+        }
+        self.active = index;
+        self.rebuild_frame();
+        true
+    }
+
+    /// Removes the page at `index`. The last remaining page is never
+    /// removed. Returns the new page count, or `0` when nothing changed.
+    pub fn remove_page(&mut self, index: usize) -> u32 {
+        if self.pages.len() <= 1 || index >= self.pages.len() {
+            return 0;
+        }
+        self.pages.remove(index);
+        if self.active > index {
+            self.active -= 1;
+        }
+        if self.active >= self.pages.len() {
+            self.active = self.pages.len() - 1;
+        }
+        self.rebuild_frame();
+        self.page_count()
+    }
+
+    /// Plans page `index` into the thumbnail buffer at `width`×`height`
+    /// pixels (same packing as [`Demo::frame_ptr`]) and returns its pointer.
+    /// `0` when the index is out of range or the size is invalid; the main
+    /// frame buffer is never touched.
+    #[must_use]
+    pub fn thumb(&mut self, index: usize, width: f64, height: f64) -> usize {
+        if index >= self.pages.len() || !width.is_finite() || !height.is_finite() {
+            return 0;
+        }
+        let surface = SurfaceSize::new(width.max(1.0), height.max(1.0));
+        let plan = self.renderer.plan(&self.pages[index].page, surface);
+        pack_frame(&mut self.thumb, &plan);
+        self.thumb.as_ptr() as usize
+    }
+
+    /// Encodes the active page as one `.inkp` file into the export buffer
+    /// and returns its pointer: `[byte_len u32][bytes…]`. `0` on failure.
     #[must_use]
     pub fn export(&mut self) -> usize {
-        let Ok(bytes) = encode_page(&self.page) else {
+        let Ok(bytes) = encode_page(&self.slot().page) else {
             return 0;
         };
         let Ok(len) = u32::try_from(bytes.len()) else {
@@ -249,20 +408,24 @@ impl Demo {
     }
 
     fn apply_viewport(&mut self, to: Viewport) {
-        if self.page.viewport == to {
-            return;
-        }
-        if self
-            .history
-            .record_continuous_viewport(&mut self.page, to)
-            .is_ok()
-        {
+        let applied = {
+            let slot = self.slot_mut();
+            if slot.page.viewport == to {
+                false
+            } else {
+                slot.history
+                    .record_continuous_viewport(&mut slot.page, to)
+                    .is_ok()
+            }
+        };
+        if applied {
             self.rebuild_frame();
         }
     }
 
     fn next_z(&self) -> i64 {
-        self.page
+        self.slot()
+            .page
             .scene
             .objects()
             .iter()
@@ -281,35 +444,43 @@ impl Demo {
         )
     }
 
-    /// Flattens the render plan into the packed frame buffer: header plus a
-    /// triangle soup (`drawArrays(TRIANGLES)`, no index buffer needed).
+    /// Flattens the active page's render plan into the packed frame buffer.
     fn rebuild_frame(&mut self) {
-        let plan = self.renderer.plan(&self.page, self.surface);
-        self.frame.clear();
-        self.frame.extend_from_slice(&[0, 0]);
-        let mut triangles: u32 = 0;
-        for batch in &plan.batches {
-            let mesh = &batch.mesh;
-            for tri in mesh.indices.chunks_exact(3) {
-                if tri
-                    .iter()
-                    .any(|&index| mesh.vertices.get(index as usize).is_none())
-                {
-                    continue;
-                }
-                for &index in tri {
-                    let vertex = &mesh.vertices[index as usize];
-                    for value in vertex.pos.iter().chain(vertex.color.iter()) {
-                        self.frame.push(value.to_bits());
-                    }
-                }
-                triangles += 1;
-            }
-        }
-        let vertices = u32::try_from((self.frame.len() - 2) / 6).unwrap_or(u32::MAX);
-        self.frame[0] = vertices;
-        self.frame[1] = triangles;
+        let plan = self
+            .renderer
+            .plan(&self.pages[self.active].page, self.surface);
+        pack_frame(&mut self.frame, &plan);
     }
+}
+
+/// Packs a render plan into `frame`: header `[vertex_count][triangle_count]`
+/// plus a triangle soup (six `f32` per vertex: `x, y, r, g, b, a`), ready
+/// for `drawArrays(TRIANGLES)` on the shell side.
+fn pack_frame(frame: &mut Vec<u32>, plan: &RenderPlan) {
+    frame.clear();
+    frame.extend_from_slice(&[0, 0]);
+    let mut triangles: u32 = 0;
+    for batch in &plan.batches {
+        let mesh = &batch.mesh;
+        for tri in mesh.indices.chunks_exact(3) {
+            if tri
+                .iter()
+                .any(|&index| mesh.vertices.get(index as usize).is_none())
+            {
+                continue;
+            }
+            for &index in tri {
+                let vertex = &mesh.vertices[index as usize];
+                for value in vertex.pos.iter().chain(vertex.color.iter()) {
+                    frame.push(value.to_bits());
+                }
+            }
+            triangles += 1;
+        }
+    }
+    let vertices = u32::try_from((frame.len() - 2) / 6).unwrap_or(u32::MAX);
+    frame[0] = vertices;
+    frame[1] = triangles;
 }
 
 /// Builds the demo document: a small showcase of the E4 toolset (gradient
@@ -413,6 +584,18 @@ thread_local! {
     static SESSION: RefCell<Option<Demo>> = const { RefCell::new(None) };
 }
 
+/// Installs the host clock into the core before the first page is created
+/// (idempotent), because `wasm32-unknown-unknown` has no clock in `std`.
+#[cfg(all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none")))]
+fn ensure_host_clock() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| ink_core::set_host_clock(crate::clock::host_now_ms));
+}
+
+/// Native builds read `SystemTime`; no host clock needed.
+#[cfg(not(all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none"))))]
+fn ensure_host_clock() {}
+
 /// Runs `f` against the session, or returns `fallback` when
 /// [`ink_demo_init`] has not run yet.
 fn with_demo<R>(fallback: R, f: impl FnOnce(&mut Demo) -> R) -> R {
@@ -437,6 +620,16 @@ pub mod ffi {
     pub extern "C" fn ink_demo_init(surface_w: f64, surface_h: f64) -> u32 {
         SESSION.with(|cell| {
             *cell.borrow_mut() = Some(Demo::new(surface_w, surface_h));
+        });
+        1
+    }
+
+    /// Creates (or resets) the session with one blank page (the "New
+    /// Notebook" flow). Returns `1`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn ink_demo_init_blank(surface_w: f64, surface_h: f64) -> u32 {
+        SESSION.with(|cell| {
+            *cell.borrow_mut() = Some(Demo::new_blank(surface_w, surface_h));
         });
         1
     }
@@ -534,11 +727,75 @@ pub mod ffi {
         with_demo(1.0, |demo| demo.zoom_level())
     }
 
-    /// Encodes the page as an `.inkp` file into the export buffer and returns
-    /// its pointer: `[byte_len u32][bytes…]`. `0` on failure.
+    /// Encodes the active page as an `.inkp` file into the export buffer and
+    /// returns its pointer: `[byte_len u32][bytes…]`. `0` on failure.
     #[unsafe(no_mangle)]
     pub extern "C" fn ink_demo_export_ptr() -> usize {
         with_demo(0, |demo| demo.export())
+    }
+
+    /// Sets the pointer-drawn stroke color (`0..=255` per channel, clamped)
+    /// and width in world units (clamped to `0.25..=64`).
+    #[unsafe(no_mangle)]
+    pub extern "C" fn ink_demo_set_pen(r: u32, g: u32, b: u32, a: u32, width: f64) {
+        with_demo((), |demo| demo.set_pen(r, g, b, a, width));
+    }
+
+    /// Camera zoom of the active page (pixels per world unit).
+    #[unsafe(no_mangle)]
+    pub extern "C" fn ink_demo_camera_zoom() -> f64 {
+        with_demo(1.0, |demo| demo.camera().0)
+    }
+
+    /// Camera center x of the active page (world units).
+    #[unsafe(no_mangle)]
+    pub extern "C" fn ink_demo_camera_x() -> f64 {
+        with_demo(0.0, |demo| demo.camera().1)
+    }
+
+    /// Camera center y of the active page (world units).
+    #[unsafe(no_mangle)]
+    pub extern "C" fn ink_demo_camera_y() -> f64 {
+        with_demo(0.0, |demo| demo.camera().2)
+    }
+
+    /// Number of pages (always at least one).
+    #[unsafe(no_mangle)]
+    pub extern "C" fn ink_demo_page_count() -> u32 {
+        with_demo(0, |demo| demo.page_count())
+    }
+
+    /// Index of the page shown on the canvas.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn ink_demo_active_page() -> u32 {
+        with_demo(0, |demo| demo.active_page())
+    }
+
+    /// Appends a blank page and shows it. Returns the new page count.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn ink_demo_page_add() -> u32 {
+        with_demo(0, |demo| demo.add_page())
+    }
+
+    /// Shows the page at `index`. Returns `1` when the active page changed.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn ink_demo_page_select(index: u32) -> u32 {
+        with_demo(0, |demo| u32::from(demo.select_page(index as usize)))
+    }
+
+    /// Removes the page at `index`. Returns the new page count, or `0` when
+    /// nothing changed (the last page is never removed).
+    #[unsafe(no_mangle)]
+    pub extern "C" fn ink_demo_page_remove(index: u32) -> u32 {
+        with_demo(0, |demo| demo.remove_page(index as usize))
+    }
+
+    /// Plans page `index` as a `width`×`height` thumbnail and returns the
+    /// pointer to its packed frame (same layout as `ink_demo_frame`).
+    /// `0` on invalid index or size.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn ink_demo_thumb(index: u32, width: f64, height: f64) -> usize {
+        with_demo(0, |demo| demo.thumb(index as usize, width, height))
     }
 }
 
@@ -560,7 +817,7 @@ mod tests {
         let len = u32::from_le_bytes(demo.export[0..4].try_into().expect("header")) as usize;
         let bytes = demo.export[4..4 + len].to_vec();
         let decoded = decode_page(&bytes).expect("decode exported page");
-        assert_eq!(decoded, demo.page);
+        assert_eq!(decoded, demo.pages[0].page);
         assert_eq!(encode_page(&decoded).expect("re-encode"), bytes);
     }
 
@@ -576,7 +833,7 @@ mod tests {
         }
         assert!(demo.submit_stroke(24));
         assert_eq!(demo.object_count(), baseline + 1);
-        assert_eq!(demo.history.undo_len(), 1);
+        assert_eq!(demo.pages[0].history.undo_len(), 1);
         assert!(demo.undo());
         assert_eq!(demo.object_count(), baseline);
         assert!(demo.redo());
@@ -592,7 +849,7 @@ mod tests {
         demo.samples[2] = 0.7;
         assert!(demo.submit_stroke(1));
         assert_eq!(demo.object_count(), baseline + 1);
-        assert_eq!(demo.history.undo_label(), Some("Tap dot"));
+        assert_eq!(demo.pages[0].history.undo_label(), Some("Tap dot"));
         assert!(!demo.submit_stroke(0), "empty submissions are rejected");
     }
 
@@ -602,13 +859,135 @@ mod tests {
         demo.pan(18.0, -12.0);
         demo.pan(18.0, -12.0);
         demo.zoom_at(1.25, 400.0, 300.0);
-        assert_eq!(demo.history.undo_len(), 1, "one gesture, one step");
+        assert_eq!(demo.pages[0].history.undo_len(), 1, "one gesture, one step");
         demo.gesture_end();
         demo.pan(4.0, 4.0);
-        assert_eq!(demo.history.undo_len(), 2);
+        assert_eq!(demo.pages[0].history.undo_len(), 2);
         assert!((demo.zoom_level() - 1.25).abs() < 1e-12);
         demo.reset_view();
-        assert_eq!(demo.page.viewport, Viewport::DEFAULT);
+        assert_eq!(demo.pages[0].page.viewport, Viewport::DEFAULT);
+    }
+
+    #[test]
+    fn pen_settings_shape_new_strokes() {
+        let mut demo = Demo::new(800.0, 600.0);
+        demo.set_pen(10, 120, 220, 255, 6.0);
+        for index in 0..24 {
+            let t = index as f64;
+            demo.samples[index * FLOATS_PER_SAMPLE] = 300.0 + 9.0 * t;
+            demo.samples[index * FLOATS_PER_SAMPLE + 1] = 420.0 + (t * 0.5).sin() * 40.0;
+            demo.samples[index * FLOATS_PER_SAMPLE + 2] = 0.5;
+        }
+        assert!(demo.submit_stroke(24));
+        let stroke = demo.pages[0]
+            .page
+            .scene
+            .objects()
+            .iter()
+            .find(|object| object.name.as_deref() == Some("Ink stroke"))
+            .expect("stroke object");
+        assert_eq!(stroke.style.strokes[0].width, 6.0);
+        assert_eq!(
+            stroke.style.strokes[0].paint,
+            Paint::Solid(Rgba8::new(10, 120, 220, 255))
+        );
+
+        // Out-of-range channels clamp; a non-finite width falls back.
+        demo.set_pen(300, 10, 10, 300, f64::NAN);
+        demo.samples[0] = 400.0;
+        demo.samples[1] = 300.0;
+        demo.samples[2] = 0.7;
+        assert!(demo.submit_stroke(1));
+        let dot = demo.pages[0]
+            .page
+            .scene
+            .objects()
+            .iter()
+            .find(|object| object.name.as_deref() == Some("Tap dot"))
+            .expect("dot object");
+        assert_eq!(
+            dot.style.fills[0].paint,
+            Paint::Solid(Rgba8::new(255, 10, 10, 255))
+        );
+    }
+
+    #[test]
+    fn pages_add_select_and_remove_keep_one_active_page() {
+        let mut demo = Demo::new_blank(800.0, 600.0);
+        assert_eq!(demo.page_count(), 1);
+        assert_eq!(demo.active_page(), 0);
+        assert_eq!(demo.object_count(), 0);
+
+        assert_eq!(demo.add_page(), 2);
+        assert_eq!(demo.add_page(), 3);
+        assert_eq!(demo.active_page(), 2, "a new page becomes active");
+        assert_eq!(demo.object_count(), 0, "new pages start blank");
+
+        assert!(
+            !demo.select_page(2),
+            "re-selecting the active page is a no-op"
+        );
+        assert!(!demo.select_page(9), "out-of-range selections are rejected");
+        assert!(demo.select_page(0));
+        assert_eq!(demo.active_page(), 0);
+        assert!(demo.select_page(2));
+        assert_eq!(demo.active_page(), 2);
+
+        assert_eq!(
+            demo.remove_page(0),
+            2,
+            "removing a page before the active one"
+        );
+        assert_eq!(demo.active_page(), 1, "active index follows the removal");
+        assert_eq!(demo.remove_page(1), 1, "the active last page is removed");
+        assert_eq!(
+            demo.active_page(),
+            0,
+            "active index clamps to the new last page"
+        );
+        assert_eq!(demo.remove_page(0), 0, "the last page is never removed");
+        assert_eq!(demo.page_count(), 1);
+    }
+
+    #[test]
+    fn thumbnails_render_any_page_without_touching_the_main_frame() {
+        let mut demo = Demo::new(800.0, 600.0);
+        let main_len = demo.frame.len();
+        let main_triangles = demo.frame[1];
+        assert_ne!(demo.thumb(0, 96.0, 128.0), 0);
+        assert!(demo.thumb[1] > 0, "showcase page renders in the thumbnail");
+        assert_eq!(demo.frame.len(), main_len, "the main frame is untouched");
+        assert_eq!(demo.frame[1], main_triangles);
+
+        demo.add_page();
+        assert_ne!(demo.thumb(1, 96.0, 128.0), 0);
+        assert_eq!(demo.thumb[0], 0, "a blank page has no geometry");
+        assert_eq!(demo.thumb[1], 0);
+
+        assert_eq!(demo.thumb(9, 96.0, 128.0), 0, "out-of-range index");
+        assert_eq!(demo.thumb(0, f64::NAN, 128.0), 0, "invalid size");
+    }
+
+    #[test]
+    fn camera_reports_the_active_viewport() {
+        let mut demo = Demo::new_blank(800.0, 600.0);
+        assert_eq!(demo.camera(), (1.0, 0.0, 0.0));
+        demo.pan(10.0, 5.0);
+        assert_eq!(demo.camera(), (1.0, -10.0, -5.0), "pan inverts the delta");
+        demo.zoom_at(2.0, 400.0, 300.0);
+        assert!((demo.camera().0 - 2.0).abs() < 1e-12);
+        demo.reset_view();
+        assert_eq!(demo.camera(), (1.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn blank_session_starts_empty() {
+        let demo = Demo::new_blank(640.0, 480.0);
+        assert_eq!(demo.page_count(), 1);
+        assert_eq!(demo.object_count(), 0);
+        assert_eq!(demo.frame.len(), 2, "empty header only");
+        assert_eq!(demo.frame[0], 0);
+        assert_eq!(demo.frame[1], 0);
     }
 
     #[test]
@@ -631,5 +1010,21 @@ mod tests {
         assert!(ink_demo_object_count() >= 4);
         assert_ne!(ink_demo_export_ptr(), 0);
         assert!((ink_demo_zoom_level() - 1.0).abs() < 1e-12);
+
+        assert_eq!(ink_demo_init_blank(320.0, 240.0), 1);
+        assert_eq!(ink_demo_page_count(), 1);
+        assert_eq!(ink_demo_object_count(), 0);
+        ink_demo_set_pen(255, 0, 0, 255, 3.0);
+        assert_eq!(ink_demo_page_add(), 2);
+        assert_eq!(ink_demo_active_page(), 1);
+        assert_eq!(ink_demo_page_select(0), 1);
+        assert_eq!(ink_demo_page_select(9), 0);
+        assert_eq!(ink_demo_page_remove(1), 1);
+        assert_eq!(ink_demo_page_remove(0), 0, "the last page is protected");
+        assert_ne!(ink_demo_thumb(0, 64.0, 96.0), 0);
+        assert_eq!(ink_demo_thumb(9, 64.0, 96.0), 0);
+        assert!((ink_demo_camera_zoom() - 1.0).abs() < 1e-12);
+        assert_eq!(ink_demo_camera_x(), 0.0);
+        assert_eq!(ink_demo_camera_y(), 0.0);
     }
 }

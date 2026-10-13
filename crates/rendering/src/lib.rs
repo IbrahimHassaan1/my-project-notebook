@@ -32,6 +32,7 @@ pub mod metrics;
 pub mod paint;
 pub mod pipeline;
 pub mod tessellate;
+mod timing;
 
 #[cfg(feature = "wgpu")]
 pub mod backend;

@@ -3,61 +3,146 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
-<meta name="theme-color" content="#f8f9fc" />
-<title>Inkfinity — tablet demo</title>
-<style>
-  :root { color-scheme: light; }
-  * { box-sizing: border-box; }
-  html, body {
-    margin: 0; height: 100%; overflow: hidden; background: #f8f9fc; color: #1e2030;
-    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
-  }
-  #gl, #overlay { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
-  #gl { touch-action: none; }
-  #overlay { pointer-events: none; }
-  header {
-    position: fixed; top: 0; left: 0; right: 0; z-index: 2;
-    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
-    padding: 10px 14px; padding-top: calc(10px + env(safe-area-inset-top, 0px));
-    background: linear-gradient(#f8f9fce6, #f8f9fc99);
-    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
-  }
-  header h1 { font-size: 15px; font-weight: 650; margin: 0 12px 0 0; letter-spacing: .01em; }
-  .spacer { flex: 1; }
-  button {
-    appearance: none; border: 1px solid #d4d7e3; background: #fff; color: #1e2030;
-    border-radius: 10px; padding: 8px 14px; font: inherit; font-weight: 550;
-  }
-  button:active { background: #eceef6; }
-  button:disabled { opacity: .4; }
-  #status {
-    position: fixed; left: 14px; z-index: 2; pointer-events: none;
-    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-    font-size: 12px; color: #5a5e75; background: #ffffffd9; border-radius: 8px;
-    padding: 4px 10px;
-  }
-  #hint {
-    position: fixed; left: 50%; top: 46%; transform: translate(-50%, -50%); z-index: 1;
-    color: #9aa0b5; font-size: 15px; text-align: center; pointer-events: none;
-    transition: opacity .5s;
-  }
-  #hint.hidden { opacity: 0; }
-</style>
+<meta name="theme-color" content="#f5f5f8" />
+<title>Inkfinity — notebook demo</title>
+<link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-<canvas id="gl"></canvas>
-<canvas id="overlay"></canvas>
-<header>
-  <h1>Inkfinity</h1>
-  <span class="spacer"></span>
-  <button id="undo" disabled>Undo</button>
-  <button id="redo" disabled>Redo</button>
-  <button id="reset">Reset view</button>
-  <button id="export">Export .inkp</button>
-</header>
-<div id="status">starting…</div>
-<div id="hint">Draw with one finger or stylus.<br />Two fingers pan &amp; pinch-zoom.</div>
+
+<!-- ======================= Library view ======================= -->
+<section id="view-library" class="view">
+  <header class="library-header">
+    <h1>Inkfinity</h1>
+    <p class="muted">Your notebooks</p>
+    <input id="search" type="search" placeholder="Search notebooks" autocomplete="off" />
+  </header>
+  <div id="notebook-grid" class="notebook-grid"></div>
+  <button id="new-notebook" class="fab" aria-label="New notebook">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+  </button>
+</section>
+
+<!-- ======================= Canvas view ======================= -->
+<section id="view-canvas" class="view" hidden>
+  <div id="paper"><div id="margin-line" hidden></div></div>
+  <canvas id="gl"></canvas>
+  <canvas id="overlay"></canvas>
+
+  <header class="topbar">
+    <button id="back-library" class="icon-btn" aria-label="Back to library">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <div class="title-block">
+      <strong id="nb-title">Notebook</strong>
+      <span id="page-subtitle">Page 1 of 1</span>
+    </div>
+    <button id="open-pages" class="icon-btn" aria-label="Pages">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8">
+        <rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/>
+        <rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>
+      </svg>
+    </button>
+    <button id="share" class="icon-btn" aria-label="Export page">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 4v11M8 11l4 4 4-4M5 19h14"/>
+      </svg>
+    </button>
+    <button id="menu" class="icon-btn" aria-label="More options">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+        <circle cx="12" cy="5.5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="18.5" r="1.7"/>
+      </svg>
+    </button>
+    <div id="menu-pop" hidden>
+      <button id="menu-reset">Reset view</button>
+      <button id="menu-export">Export .inkp</button>
+      <button disabled>Eraser (soon)</button>
+    </div>
+  </header>
+
+  <div class="toolbar">
+    <button id="tool-pen" class="tool active" aria-label="Pen">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4 20l4-.8L19.6 7.6a2 2 0 0 0 0-2.8l-.4-.4a2 2 0 0 0-2.8 0L4.8 16 4 20z"/><path d="M14.5 6.5l3 3"/>
+      </svg>
+    </button>
+    <button id="tool-hand" class="tool" aria-label="Pan">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3v18M3 12h18"/>
+        <path d="M12 3l-2.5 2.5M12 3l2.5 2.5M12 21l-2.5-2.5M12 21l2.5-2.5M3 12l2.5-2.5M3 12l2.5 2.5M21 12l-2.5-2.5M21 12l-2.5 2.5"/>
+      </svg>
+    </button>
+    <button id="act-undo" class="tool" aria-label="Undo" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M8 6 4 10l4 4"/><path d="M4 10h9a6 6 0 0 1 0 12h-1"/>
+      </svg>
+    </button>
+    <button id="act-redo" class="tool" aria-label="Redo" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M16 6l4 4-4 4"/><path d="M20 10h-9a6 6 0 0 0 0 12h1"/>
+      </svg>
+    </button>
+    <button id="tool-color" class="tool" aria-label="Pen color">
+      <span id="color-dot"></span>
+    </button>
+  </div>
+
+  <div id="sheet-scrim" hidden></div>
+
+  <div id="pen-sheet" aria-hidden="true">
+    <div class="sheet-handle"></div>
+    <div class="chip-row">
+      <button class="chip active" id="chip-pen">Fountain Pen</button>
+      <button class="chip" id="chip-eraser" disabled title="Eraser is not wired in this demo yet">Eraser</button>
+      <button class="chip" id="chip-highlight">Highlight</button>
+    </div>
+    <div class="slider-row">
+      <label for="pen-size">Thickness</label>
+      <input id="pen-size" type="range" min="1" max="8" step="0.5" value="2.5" />
+      <output id="pen-size-out">2.5 mm</output>
+    </div>
+    <div class="swatch-row" id="swatches">
+      <button class="swatch" data-color="#17181C" style="--c:#17181C" aria-label="Black"></button>
+      <button class="swatch active" data-color="#1A62B4" style="--c:#1A62B4" aria-label="Blue"></button>
+      <button class="swatch" data-color="#B82E1A" style="--c:#B82E1A" aria-label="Red"></button>
+      <button class="swatch" data-color="#1E6E3C" style="--c:#1E6E3C" aria-label="Green"></button>
+      <label class="swatch rainbow" aria-label="Custom color">
+        <input id="pen-custom" type="color" value="#1A62B4" />
+      </label>
+    </div>
+    <label class="toggle-row">
+      <span>Pressure Sensitivity</span>
+      <input id="pressure" type="checkbox" checked />
+    </label>
+    <div class="toggle-row static disabled">
+      <span>Scribble to Text</span>
+      <em class="badge">soon</em>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= Pages view ======================= -->
+<section id="view-pages" class="view" hidden>
+  <header class="topbar plain">
+    <button id="pages-back" class="icon-btn" aria-label="Back to canvas">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <div class="title-block">
+      <strong>Pages</strong>
+      <span id="pages-count">1 page</span>
+    </div>
+    <button id="pages-add-icon" class="icon-btn" aria-label="Add page">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    </button>
+  </header>
+  <div id="page-grid" class="page-grid"></div>
+  <div class="bottom-bar">
+    <button id="pages-add" class="wide primary">Add page</button>
+    <button id="pages-export" class="wide">Export .inkp</button>
+  </div>
+</section>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
 <script src="demo.js"></script>
 </body>
 </html>

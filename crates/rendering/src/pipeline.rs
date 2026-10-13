@@ -20,8 +20,6 @@
 //! non-`Normal` blend modes batch but composite as Normal in the v1 wgpu
 //! pipeline.
 
-use std::time::Instant;
-
 use ink_core::{BlendMode, Page, VectorObject};
 use ink_geometry::Rgba8;
 
@@ -31,6 +29,7 @@ use crate::mesh::Mesh;
 use crate::metrics::{FrameObserver, FrameStats};
 use crate::paint;
 use crate::tessellate::{self, TessellationOptions};
+use crate::timing::{since, stamp};
 
 pub use crate::paint::representative_color;
 
@@ -120,7 +119,7 @@ impl FrameRenderer {
         surface: SurfaceSize,
         observer: &mut dyn FrameObserver,
     ) -> RenderPlan {
-        let frame_started = Instant::now();
+        let frame_started = stamp();
         let mut stats = FrameStats {
             total_objects: page.scene.len(),
             ..FrameStats::default()
@@ -143,7 +142,7 @@ impl FrameRenderer {
         };
 
         // Stage 2: tessellation.
-        let tess_started = Instant::now();
+        let tess_started = stamp();
         let mut batcher = Batcher::new();
         for object in &submitted {
             let Some((key, mesh, produced)) = self.tessellate_object(object, &world_to_screen)
@@ -160,7 +159,7 @@ impl FrameRenderer {
             stats.submitted_objects += 1;
             batcher.add(key, object.id, mesh);
         }
-        stats.tessellation_time = tess_started.elapsed();
+        stats.tessellation_time = since(tess_started);
 
         // Stage 3: batching (already accumulated; finalize).
         let batches = batcher.into_batches();
@@ -169,7 +168,7 @@ impl FrameRenderer {
             stats.vertices += batch.mesh.vertices.len();
             stats.triangles += batch.mesh.triangle_count();
         }
-        stats.total_time = frame_started.elapsed();
+        stats.total_time = since(frame_started);
 
         observer.on_frame(&stats);
         RenderPlan { batches, stats }

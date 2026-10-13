@@ -41,6 +41,6 @@ pub use style::{
     Paint, Stroke, Style,
 };
 pub use text::{TextAlign, TextSpec};
-pub use time::{TimestampMs, now_ms};
+pub use time::{TimestampMs, now_ms, set_host_clock};
 pub use vector::{ObjectKind, VectorObject, transform_rect};
 pub use viewport::{MAX_ZOOM, MIN_ZOOM, Viewport, clamp_zoom};
