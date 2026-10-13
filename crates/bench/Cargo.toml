@@ -16,5 +16,8 @@ ink-core = { path = "../core", features = ["testkit"] }
 ink-state = { path = "../state" }
 ink-rendering = { path = "../rendering" }
 clap = { version = "4", features = ["derive"] }
-serde_json = "1"
+# `float_roundtrip`: without it, serde_json's fast float parser reads
+# some measured medians back 1 ULP off (e.g. `14.091299999999999` as
+# `14.0913`), breaking bit-exact report round trips.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"

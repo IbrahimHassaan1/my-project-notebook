@@ -366,11 +366,19 @@ fn lookup_number(value: &Value, path: &str) -> Result<f64, BenchError> {
         .ok_or_else(|| BenchError::Baseline(format!("metric `{path}` is not a number")))
 }
 
-/// Writes a report as pretty JSON.
+/// Writes a report as pretty JSON, creating missing parent directories.
+///
+/// The `--out` path may point into a directory that does not exist yet
+/// (e.g. the gitignored `benchmarks/results/` on a fresh checkout).
 ///
 /// # Errors
 /// IO or serialization failures.
 pub fn write_report(path: &Path, report: &Value) -> Result<(), BenchError> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
     let file = std::fs::File::create(path)?;
     serde_json::to_writer_pretty(file, report)?;
     Ok(())

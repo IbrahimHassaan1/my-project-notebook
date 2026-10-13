@@ -128,6 +128,47 @@ fn reports_round_trip_through_disk() {
     );
 }
 
+/// Regression: measured medians like `14.091299999999999` used to parse
+/// back 1 ULP off (`14.0913`) without serde_json's `float_roundtrip`
+/// feature, making `reports_round_trip_through_disk` flake depending on
+/// which decimal pattern the timing data happened to produce.
+#[test]
+fn report_floats_round_trip_bit_exact() {
+    let sum = 0.1_f64 + 0.2_f64;
+    let report = json!({
+        "schema": 1,
+        "results": { "frame_time_ms": {
+            "median": 14.091_299_999_999_999_f64,
+            "p95": sum,
+        } },
+    });
+    let path = std::env::temp_dir().join(format!("ink-bench-float-{}.json", std::process::id()));
+    write_report(&path, &report).expect("write");
+    let loaded = load_report(&path).expect("load");
+    std::fs::remove_file(&path).expect("cleanup");
+    assert_eq!(
+        loaded["results"]["frame_time_ms"]["median"],
+        report["results"]["frame_time_ms"]["median"]
+    );
+    assert_eq!(
+        loaded["results"]["frame_time_ms"]["p95"],
+        report["results"]["frame_time_ms"]["p95"]
+    );
+}
+
+/// Regression (bench-smoke): writing to an `--out` path under a missing
+/// directory must work — the CI job writes into the gitignored
+/// `benchmarks/results/`, which is absent on a fresh checkout.
+#[test]
+fn write_report_creates_missing_parent_directories() {
+    let root = std::env::temp_dir().join(format!("ink-bench-nested-{}", std::process::id()));
+    let path = root.join("results").join("nested").join("report.json");
+    write_report(&path, &sample_report(1.0, 2.0, 3.0)).expect("write creates parents");
+    let loaded = load_report(&path).expect("load");
+    assert_eq!(loaded["schema"], 1);
+    std::fs::remove_dir_all(&root).expect("cleanup");
+}
+
 /// E3-T6.4: the harness executes the extreme-coordinate workload shape in
 /// CI. Tiny scale for debug-build speed; the 10k/extreme configuration is
 /// pinned by `WorkloadConfig` defaults and the `--extreme` CLI flag.
