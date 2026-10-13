@@ -20,6 +20,16 @@ notebook library, sketching through the stroke pipeline, the pen sheet,
 engine-planned page thumbnails and `.inkp` export. If the embed does not play,
 open [docs/media/web-demo.mp4](docs/media/web-demo.mp4) directly.
 
+### Update — reference-style color wheel
+
+<video src="docs/media/color-wheel-update.mp4" controls muted loop playsinline width="720"></video>
+
+The pen sheet picker [grew a proper color wheel](apps/web/README.md): a hue ring
+around a saturation/value diamond with a current-color preview, copyable hex,
+a complementary swatch, and a persistent color history. If the embed does not
+play, open [docs/media/color-wheel-update.mp4](docs/media/color-wheel-update.mp4)
+directly.
+
 ## Platforms
 
 | Platform | Rust target | Status |
