@@ -11,6 +11,15 @@ undo/redo, rendering scaffold, benchmark harness); platform shells and editor
 features land in later epics. Product spec:
 [specs/001-infinite-drawing-notebook/spec.md](specs/001-infinite-drawing-notebook/spec.md).
 
+## Demo
+
+<video src="docs/media/web-demo.mp4" controls muted loop playsinline width="720"></video>
+
+The [web demo](apps/web/README.md) running the real Rust engine in the browser:
+notebook library, sketching through the stroke pipeline, the pen sheet,
+engine-planned page thumbnails and `.inkp` export. If the embed does not play,
+open [docs/media/web-demo.mp4](docs/media/web-demo.mp4) directly.
+
 ## Platforms
 
 | Platform | Rust target | Status |

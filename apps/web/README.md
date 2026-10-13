@@ -4,6 +4,9 @@ A browser shell that runs the real Rust engine — no reimplementation — with 
 notebook UI: a **library**, a **handwriting canvas** with pen tools and a
 **page manager**.
 
+Walkthrough video: [docs/media/web-demo.mp4](../../docs/media/web-demo.mp4)
+(library → sketching → pen sheet → page manager → export).
+
 - **Drawing** goes through `ink-tools`' stroke input pipeline (capture →
   smoothing → simplification → fit), exactly as the acceptance tests drive it;
 - **pan / pinch-zoom** run the floating-origin `Viewport` from `ink-core`, and
