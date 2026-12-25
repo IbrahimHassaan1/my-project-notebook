@@ -36,13 +36,14 @@ interpreter-level surprises.
 ## Decision
 
 1. **Language: Rust** (edition 2024, MSRV 1.85), one Cargo workspace with
-   `unsafe_code = deny` (single audited wasm-entropy exception) and clippy
+   `unsafe_code = deny` (audited shell-FFI islands: the wasm host-import and
+   the native `ink-flutter` C-ABI) and clippy
    enforced in CI.
 2. **Project structure:**
 
    ```text
-   crates/     geometry, core, storage, state, rendering, bench, wasm, acceptance
-   apps/       per-platform shells (Windows, macOS/iPadOS, web) — later epics
+   crates/     geometry, core, storage, state, rendering, bench, wasm, flutter, acceptance
+   apps/       per-platform shells (Windows, macOS/iPadOS, web, Flutter) — later epics
    tools/      developer tooling (hooks, scripts)
    benchmarks/ device-class baselines (tracked) + results (ignored)
    docs/       ADRs and architecture docs; specs/ — spec-driven artifacts

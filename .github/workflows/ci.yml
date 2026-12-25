@@ -5,6 +5,8 @@
 #   test        - workspace unit + integration tests on Windows, macOS, Linux
 #   ios-check   - cross-compiles the shared core for the iPadOS target
 #   wasm-check  - builds the WASM entry crate (wasm32-unknown-unknown cdylib)
+#   android-check - cross-compiles the ink-flutter native shell for arm64 Android
+#   flutter     - Dart static analysis + headless unit tests for apps/flutter
 #   bench-smoke - runs the E2-T7 benchmark harness and uploads the report
 #
 # Required status checks for the protected `main` branch are listed in
@@ -86,6 +88,49 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build WASM entry crate (wasm32-unknown-unknown, cdylib link)
         run: cargo build -p ink-wasm --target wasm32-unknown-unknown
+
+  android-check:
+    # The Flutter shell embeds the engine through the ink-flutter cdylib; this
+    # proves the native C-ABI cross-compiles for arm64 Android with the NDK
+    # clang linker (bundled on GitHub's ubuntu runners).
+    name: android-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - name: Point cargo at the NDK linker
+        run: >-
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          >> "$GITHUB_ENV"
+      - name: Build ink-flutter for arm64 Android (cdylib link)
+        run: cargo build -p ink-flutter --release --target aarch64-linux-android
+
+  flutter:
+    # Headless Dart tests only: the FFI bridge and file storage are exercised
+    # against fakes/temp dirs, so no native library or emulator is required.
+    name: flutter
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/flutter
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Resolve dependencies
+        run: flutter pub get
+      - name: Analyze (warnings fail the job)
+        run: flutter analyze
+      - name: Unit tests
+        run: flutter test
 
   bench-smoke:
     # E2-T7.4: CI smoke run of the harness. Regression gating against the

@@ -13,12 +13,18 @@
 //! - [`snap`]: snapping, constraint modifiers and numeric input
 //! - [`node_edit`]: direct node/handle editing of an existing path
 //! - [`boolean`]: union/subtract/intersect/exclude between objects (E4-T4)
+//! - [`eraser`]: eraser cutting — open strokes lose the covered length,
+//!   outline rings slice into arcs, fills are boolean-subtracted along the
+//!   sweep; text and groups are removed whole
+//! - [`fill`]: paint-bucket hit testing — which closed shape contains a tap
 //! - [`mesh`]: gradient-mesh creation and control-point editing (E4-T6)
 //! - [`text`]: typography — built-in vector font, layout, text-on-path,
 //!   outlines and font fallback (E4-T7)
 //! - [`optimize`]: large-artwork layer optimization (E3-T7.3)
 
 pub mod boolean;
+pub mod eraser;
+pub mod fill;
 pub mod input;
 pub mod mesh;
 pub mod node_edit;
@@ -29,6 +35,8 @@ pub mod snap;
 pub mod text;
 
 pub use boolean::{boolean_objects, boolean_objects_as_new};
+pub use eraser::{EraseEdit, erase_hits, erase_object, object_touched};
+pub use fill::{fill_target, path_contains};
 pub use input::{Stroke, StrokeBuilder, StrokeConfig, StrokeSample, width_for_pressure};
 pub use mesh::{
     MAX_GRID_AXIS, mesh_from_rect, mesh_from_rect_colored, move_vertex, set_vertex_color,

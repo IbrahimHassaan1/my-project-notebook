@@ -448,6 +448,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ink-export"
+version = "0.1.0"
+dependencies = [
+ "ink-core",
+ "ink-geometry",
+ "ink-tools",
+]
+
+[[package]]
+name = "ink-flutter"
+version = "0.1.0"
+dependencies = [
+ "ink-core",
+ "ink-geometry",
+ "ink-storage",
+ "ink-wasm",
+]
+
+[[package]]
 name = "ink-geometry"
 version = "0.1.0"
 dependencies = [
@@ -504,6 +523,7 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
  "ink-core",
+ "ink-export",
  "ink-geometry",
  "ink-rendering",
  "ink-state",

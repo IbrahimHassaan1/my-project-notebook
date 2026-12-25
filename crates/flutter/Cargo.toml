@@ -1,0 +1,23 @@
+[package]
+name = "ink-flutter"
+description = "Native C-ABI entry crate (cdylib) embedding the Inkfinity engine for the Flutter shell."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "ink_flutter"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ink-wasm = { path = "../wasm" }
+ink-geometry = { path = "../geometry" }
+
+[dev-dependencies]
+ink-core = { path = "../core" }
+ink-storage = { path = "../storage" }

@@ -31,6 +31,10 @@ pub struct StrokeConfig {
     pub max_points: usize,
     /// Catmull-Rom tension in `0..=1` (`1` is standard Catmull-Rom).
     pub tension: f64,
+    /// Strokes whose start and end anchors land within this many screen
+    /// pixels close into a ring, so the shape can be filled or selected as
+    /// one region. `0` disables auto-closure.
+    pub close_screen_px: f64,
     /// Strokes whose screen extent stays below this many pixels are taps
     /// (dots).
     pub dot_screen_px: f64,
@@ -44,6 +48,7 @@ impl Default for StrokeConfig {
             min_sample_distance: 1.5,
             max_points: 4096,
             tension: 1.0,
+            close_screen_px: 14.0,
             dot_screen_px: 4.0,
         }
     }
@@ -307,9 +312,21 @@ impl StrokeBuilder {
         if anchors.len() < 2 {
             return Some(dot_stroke(&samples, viewport, surface_w, surface_h));
         }
+        // Near-closure snapping: a freehand loop that ends within
+        // `close_screen_px` of where it started becomes one closed ring
+        // instead of an open stroke with two near-coincident ends.
+        let closed = self.config.close_screen_px > 0.0
+            && anchors.len() >= 3
+            && anchors
+                .first()
+                .copied()
+                .unwrap_or(Vec2::ZERO)
+                .distance(anchors.last().copied().unwrap_or(Vec2::ZERO))
+                * zoom
+                <= self.config.close_screen_px;
         Some(Stroke {
             pressures: anchor_pressures(&anchors, &world, &samples),
-            path: catmull_rom_path(&anchors, false, self.config.tension),
+            path: catmull_rom_path(&anchors, closed, self.config.tension),
             tilt: mean_tilt(&samples),
             dot: false,
         })
@@ -593,5 +610,85 @@ mod tests {
         assert_eq!(builder.finish(&Viewport::default(), w, h), None);
         assert!(!builder.is_active());
         assert_eq!(builder.config().max_points, 4096);
+    }
+
+    /// A circle sample generator (screen space, closed by construction).
+    fn circle(builder: &mut StrokeBuilder, cx: f64, cy: f64, r: f64, gap_px: f64) {
+        // Sweep from angle `gap_px / r` back to just under a full turn, so
+        // the end sits `gap_px` of ARC short of the start along the ring.
+        let end = std::f64::consts::TAU * (1.0 - gap_px / (std::f64::consts::TAU * r));
+        let steps = 256;
+        for i in 0..=steps {
+            let t = end * f64::from(i) / f64::from(steps);
+            let s = sample(cx + r * t.cos(), cy + r * t.sin());
+            if i == 0 {
+                builder.begin(1, s);
+            } else {
+                assert!(builder.extend(1, s));
+            }
+        }
+    }
+
+    #[test]
+    fn near_closed_loops_finish_as_one_closed_subpath() {
+        let (w, h) = SURFACE;
+        let mut b = builder(1.0);
+        circle(&mut b, 400.0, 300.0, 80.0, 6.0); // 6 px gap < 14 px tolerance
+        let stroke = b.finish(&Viewport::default(), w, h).unwrap();
+        assert!(!stroke.is_dot());
+        let subs = stroke.path().flatten_subpaths(0.5);
+        assert_eq!(subs.len(), 1);
+        assert!(subs[0].closed);
+    }
+
+    #[test]
+    fn open_loops_and_lines_stay_open() {
+        let (w, h) = SURFACE;
+        // Gap wider than the tolerance: the loop stays an open stroke.
+        let mut b = builder(1.0);
+        circle(&mut b, 400.0, 300.0, 80.0, 40.0);
+        let stroke = b.finish(&Viewport::default(), w, h).unwrap();
+        assert!(!stroke.path().flatten_subpaths(0.5)[0].closed);
+        // A straight line whose ends are far apart must never close.
+        let mut b = builder(1.0);
+        b.begin(1, sample(100.0, 300.0));
+        for i in 1..50 {
+            assert!(b.extend(1, sample(100.0 + i as f64 * 4.0, 300.0)));
+        }
+        let stroke = b.finish(&Viewport::default(), w, h).unwrap();
+        assert!(!stroke.path().flatten_subpaths(0.5)[0].closed);
+    }
+
+    #[test]
+    fn closure_tolerance_is_screen_space() {
+        let (w, h) = SURFACE;
+        // A huge ring on paper (320 screen px radius at 4x zoom = 1280 world
+        // units): the 10 px *screen* start/end gap is only 2.5 world units,
+        // and closure is judged in screen px, so it closes.
+        let mut b = builder(1.0);
+        circle(&mut b, 400.0, 300.0, 320.0, 10.0);
+        let stroke = b
+            .finish(
+                &Viewport {
+                    zoom: 4.0,
+                    ..Viewport::default()
+                },
+                w,
+                h,
+            )
+            .unwrap();
+        assert!(stroke.path().flatten_subpaths(0.5)[0].closed);
+    }
+
+    #[test]
+    fn auto_closure_can_be_disabled() {
+        let (w, h) = SURFACE;
+        let mut b = StrokeBuilder::new(StrokeConfig {
+            close_screen_px: 0.0,
+            ..StrokeConfig::default()
+        });
+        circle(&mut b, 400.0, 300.0, 80.0, 0.0);
+        let stroke = b.finish(&Viewport::default(), w, h).unwrap();
+        assert!(!stroke.path().flatten_subpaths(0.5)[0].closed);
     }
 }

@@ -7,8 +7,10 @@ members = [
     "crates/state",
     "crates/rendering",
     "crates/tools",
+    "crates/export",
     "crates/bench",
     "crates/wasm",
+    "crates/flutter",
     "crates/acceptance",
 ]
 

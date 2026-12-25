@@ -1,5 +1,5 @@
 /* Inkfinity notebook demo — design tokens sampled from the Figma mock:
-   purple accent, lavender chips, ruled cream paper, gradient covers. */
+   purple accent, lavender chips, notepad-colored paper, gradient covers. */
 
 :root {
   color-scheme: light;
@@ -10,9 +10,8 @@
   --line: #E7E7ED;
   --accent: #7059B5;
   --accent-soft: #EADFF8;
-  --paper: #FAF7F0;
-  --ruling: #E4E1D8;
-  --margin-red: #E59B94;
+  --paper: #FAF7F0;   /* default sheet; demo.js re-sets it per selection */
+  --ruling: #E4E1D8;  /* default ruling tint; demo.js re-sets it per selection */
   --danger: #B82E1A;
   --radius: 18px;
   --shadow: 0 10px 30px rgba(23, 24, 28, .14);
@@ -96,14 +95,45 @@ svg { display: block; }
 
 #view-canvas { background: var(--paper); }
 
+/* The rotatable stage: paper, attachments, ink and overlay spin together
+   as one "notebook"; the chrome outside it never moves. */
+#stage {
+  position: absolute; inset: 0; transform-origin: 50% 50%;
+  will-change: transform;
+}
 #paper {
   position: absolute; inset: 0; background-color: var(--paper);
   background-repeat: repeat; background-position: 0 0;
 }
-#margin-line {
-  position: absolute; top: 0; bottom: 0; width: 2px;
-  background: var(--margin-red); opacity: .85;
+/* Imported attachments sit between the paper and the ink. The layer never
+   captures the pointer; only the images do, and only while panning. */
+#images { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+/* While the pan tool is active, lift the attachment layer above the ink so
+   a placed image can actually be grabbed (the full-bleed #gl canvas would
+   otherwise eat the pointer). Drawing tools drop it back under the ink. */
+#images.movable { z-index: 5; }
+#images img.attachment {
+  position: absolute; display: block; pointer-events: none; cursor: default;
+  user-select: none; -webkit-user-drag: none; touch-action: none;
+  transform-origin: 50% 50%;
+  border-radius: 3px; box-shadow: 0 1px 8px #17181C2E;
 }
+#images.movable img.attachment { pointer-events: auto; cursor: move; }
+#images img.attachment.selected { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* Rotate grip under the selected attachment (pan tool only). A dot on a
+   short stub; dragging it spins the image about its centre. */
+.att-handle {
+  position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px;
+  border-radius: 50%; background: var(--accent); cursor: grab; touch-action: none;
+  box-shadow: 0 0 0 3px #FFFFFF, 0 1px 6px #17181C59; pointer-events: auto;
+  z-index: 6;
+}
+.att-handle::before {
+  content: ""; position: absolute; left: 50%; top: -20px; width: 2px; height: 20px;
+  margin-left: -1px; background: var(--accent); opacity: 0.7;
+}
+.att-handle:active { cursor: grabbing; }
+.att-handle[hidden] { display: none; }
 #gl, #overlay {
   position: absolute; inset: 0; width: 100%; height: 100%; display: block;
 }
@@ -142,24 +172,55 @@ svg { display: block; }
 }
 #menu-pop button:active { background: #17181C0F; }
 #menu-pop button:disabled { color: var(--muted); }
+.menu-sep { height: 1px; margin: 6px 8px; background: #17181C14; }
 
 .toolbar {
   position: absolute; left: 50%; transform: translateX(-50%); z-index: 20;
-  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
-  display: flex; gap: 4px; padding: 6px; border-radius: 999px;
+  top: calc(64px + env(safe-area-inset-top, 0px));
+  display: flex; gap: 3px; padding: 5px; border-radius: 999px;
+  max-width: calc(100vw - 16px);
   background: var(--surface); box-shadow: var(--shadow);
 }
 .tool {
-  width: 46px; height: 46px; border-radius: 50%; color: var(--ink);
-  display: grid; place-items: center;
+  width: 40px; height: 40px; border-radius: 50%; color: var(--ink);
+  display: grid; place-items: center; flex: none;
 }
-.tool svg { width: 22px; height: 22px; }
+.tool svg { width: 20px; height: 20px; }
 .tool:active { background: #17181C0F; }
 .tool.active { background: var(--accent-soft); color: var(--accent); }
 .tool:disabled { color: #C6C6CF; }
+.tool-sep { width: 1px; align-self: stretch; margin: 5px 3px; background: #17181C14; flex: none; }
+.tool.size {
+  font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+#size-readout { pointer-events: none; }
 #color-dot {
   width: 22px; height: 22px; border-radius: 50%; background: var(--dot, #1A62B4);
   box-shadow: inset 0 0 0 2px #FFFFFF, 0 0 0 1px #17181C1F;
+}
+
+/* ---- Pen rail ---- */
+/* Vertical pill of pen presets on the left-center, like the reference. */
+#pen-rail {
+  position: absolute; left: 10px; top: 50%; transform: translateY(-50%); z-index: 15;
+  display: flex; flex-direction: column; gap: 4px; padding: 6px;
+  border-radius: 999px; background: var(--surface); box-shadow: var(--shadow);
+}
+#pen-rail[hidden] { display: none; }
+.rail-pen {
+  position: relative;
+  width: 40px; height: 40px; border-radius: 50%; color: var(--ink);
+  display: grid; place-items: center; flex: none;
+}
+.rail-pen svg { width: 24px; height: 24px; }
+.rail-pen:active { background: #17181C0F; }
+.rail-pen.active { background: var(--accent-soft); color: var(--accent); }
+/* Each pen's fill swatch: the interior its bucket fill paints (solid,
+   diagonal gradient or radial wash), previewed in the pen's ink. */
+.rail-fill {
+  position: absolute; right: 5px; bottom: 5px; width: 7px; height: 7px;
+  border-radius: 2px; pointer-events: none;
+  box-shadow: inset 0 0 0 1px #FFFFFF66, 0 0 0 1px #17181C26;
 }
 
 /* ---- Pen sheet ---- */
@@ -192,11 +253,12 @@ svg { display: block; }
 }
 .chip.active { background: var(--accent-soft); color: var(--accent); }
 .chip:disabled { color: #B9B9C2; background: #F1F1F5; }
+.section-label { font-size: 12px; font-weight: 600; color: var(--muted); margin: 2px 0 10px; }
 
 .slider-row { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
 .slider-row label { font-size: 13.5px; font-weight: 600; color: var(--muted); flex: none; }
-#pen-size { flex: 1; accent-color: var(--accent); height: 28px; }
-#pen-size-out { width: 62px; text-align: right; font-weight: 700; font-size: 14px; flex: none; }
+#pen-size, #pen-opacity { flex: 1; accent-color: var(--accent); height: 28px; }
+#pen-size-out, #pen-opacity-out { width: 62px; text-align: right; font-weight: 700; font-size: 14px; flex: none; }
 
 .swatch-row { display: flex; gap: 12px; margin-bottom: 18px; align-items: center; }
 .swatch {
@@ -274,8 +336,7 @@ svg { display: block; }
 .page-card.active { border-color: var(--accent); }
 .page-card .thumb {
   width: 100%; aspect-ratio: 3 / 4; border-radius: 9px; display: block;
-  background-color: var(--paper);
-  background-image: repeating-linear-gradient(to bottom, transparent 0 11px, var(--ruling) 11px 12px);
+  background-color: var(--paper); /* ruling layers painted by demo.js */
 }
 .page-card .page-label {
   display: block; text-align: center; font-size: 12.5px; font-weight: 650;
@@ -303,6 +364,37 @@ svg { display: block; }
 .wide:active { filter: brightness(.95); }
 
 /* ======================= Toast ======================= */
+
+/* ---- Layer panel ---- */
+/* Right-center pill over the canvas: the shown page's drawing layers,
+   top-most first. Mirrors the engine's z-band stack; rows are rebuilt by
+   demo.js.renderLayers after every layer operation. */
+#layer-panel {
+  position: absolute; right: 10px; top: 50%; transform: translateY(-50%); z-index: 15;
+  width: 196px; display: flex; flex-direction: column; gap: 6px; padding: 10px;
+  border-radius: 16px; background: var(--surface); box-shadow: var(--shadow);
+}
+#layer-panel[hidden] { display: none; }
+.layer-head { display: flex; align-items: center; justify-content: space-between; padding: 0 2px; }
+.layer-head strong { font-size: 13.5px; }
+.layer-head .icon-btn { width: 30px; height: 30px; border-radius: 9px; }
+.layer-head .icon-btn svg { width: 16px; height: 16px; }
+.layer-list { display: flex; flex-direction: column; gap: 3px; max-height: 44vh; overflow-y: auto; }
+.layer-row {
+  display: flex; align-items: center; gap: 6px; padding: 5px 6px;
+  border-radius: 10px; cursor: pointer; user-select: none;
+}
+.layer-row:active { background: #17181C0F; }
+.layer-row.active { background: var(--accent-soft); color: var(--accent); }
+.layer-row.off .layer-name { color: var(--muted); text-decoration: line-through; }
+.layer-row.off { opacity: 0.6; }
+.layer-eye { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; flex: none; color: inherit; }
+.layer-eye svg { width: 16px; height: 16px; }
+.layer-eye:active { background: #17181C14; }
+.layer-name { flex: 1; font-size: 13px; font-weight: 550; }
+.layer-actions { display: flex; gap: 4px; justify-content: space-between; padding-top: 2px; border-top: 1px solid var(--line); }
+.layer-actions .tool { width: 36px; height: 36px; }
+.layer-actions .tool:active { background: #17181C0F; }
 
 #toast {
   position: fixed; left: 50%; transform: translate(-50%, 14px); z-index: 60;

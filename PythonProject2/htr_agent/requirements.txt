@@ -1,0 +1,15 @@
+# Handwriting corrector + summarizer agent.
+# FastAPI stack (new) on top of the HTR environment already in .venv.
+fastapi>=0.115
+uvicorn[standard]>=0.32
+python-multipart>=0.0.9
+
+# Inference + correction + offline summarization (already installed here,
+# listed for reproducibility on a fresh machine).
+tensorflow>=2.16
+numpy>=1.26
+scipy>=1.11
+pillow>=10.0
+scikit-learn>=1.4
+pyspellchecker>=0.8
+requests>=2.31

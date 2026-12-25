@@ -1,0 +1,6 @@
+
+# Unlimited-OCR runtime (llama.cpp binaries + GGUF models) - local only, not committed
+_ocr_runtime/
+
+# Hidden-mode agent supervisor logs (always-on server)
+_agent_logs/
